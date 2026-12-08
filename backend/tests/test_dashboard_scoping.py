@@ -9,6 +9,8 @@ import uuid
 from datetime import datetime
 from datetime import timezone as tz
 
+import pytest
+
 from app.models import Event
 
 # ---------------------------------------------------------------------------
@@ -157,12 +159,15 @@ def _todo_due(client, household_a, token_a, title, due: str):
     return resp.json()["id"]
 
 
-def test_dashboard_todo_due_today_is_not_overdue(client, household_a, token_a, user_a):
+@pytest.mark.parametrize("household_zone", ["Europe/Zurich", "America/New_York", "Pacific/Auckland"])
+def test_dashboard_todo_due_today_is_not_overdue(client, db, household_a, token_a, user_a, household_zone):
     from datetime import timedelta
 
     from app.services.chore_scheduler import today_in_tz
 
-    today = today_in_tz(household_a.timezone)
+    household_a.timezone = household_zone
+    db.commit()
+    today = today_in_tz(household_zone)
     due_today = _todo_due(client, household_a, token_a, "Heute", today.isoformat())
     due_yesterday = _todo_due(client, household_a, token_a, "Gestern", (today - timedelta(days=1)).isoformat())
     _todo_due(client, household_a, token_a, "Morgen", (today + timedelta(days=1)).isoformat())
@@ -179,3 +184,10 @@ def test_dashboard_todo_due_today_is_not_overdue(client, household_a, token_a, u
     assert by_id[due_today]["is_overdue"] is False
     # Überfällige zuerst, dann nach Fälligkeit
     assert [item["title"] for item in data["items"]] == ["Gestern", "Heute", "Morgen"]
+
+    base = f"/api/households/{household_a.id}"
+    headers = {"Authorization": f"Bearer {token_a}"}
+    assert client.get(base + "/dashboard/badge", headers=headers).json()["count"] == 2
+    key = client.post(base + "/widget-token", headers=headers).json()["token"]
+    due = client.get("/api/widget/summary", headers={"Authorization": f"Bearer {key}"}).json()["due"]
+    assert [(item["title"], item["overdue"]) for item in due] == [("Gestern", True), ("Heute", False)]

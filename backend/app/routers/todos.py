@@ -15,6 +15,7 @@ from app.models import Household, HouseholdMember, Todo, TodoAssignee, TodoRemin
 from app.services.client_ids import commit_or_get_existing, get_existing_by_client_id
 from app.services.event_times import household_tz, to_utc
 from app.services.household_checks import assert_users_allowed, assert_users_in_household
+from app.services.todo_dates import TodoDueDate
 from app.socket_manager import emit_to_household_sync
 
 # ---------------------------------------------------------------------------
@@ -55,7 +56,7 @@ class TodoCreate(BaseModel):
     assignee_ids: list[uuid.UUID] | None = Field(None, max_length=MAX_ASSIGNEES)
     # Veraltet (alte PWA): eine Person → assignee_ids=[id]; assignee_ids hat Vorrang
     assigned_to_user_id: uuid.UUID | None = None
-    due_date: datetime | None = None
+    due_date: TodoDueDate | None = None
     tags: list[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("assignee_ids")
@@ -104,7 +105,7 @@ class TodoUpdate(PatchModel):
     assignee_ids: list[uuid.UUID] | None = Field(None, max_length=MAX_ASSIGNEES)
     # Veraltet (alte PWA): id → [id], null → [] (niemand); assignee_ids hat Vorrang
     assigned_to_user_id: uuid.UUID | None = None
-    due_date: datetime | None = None
+    due_date: TodoDueDate | None = None
     is_done: bool | None = None
     tags: list[str] | None = Field(None, max_length=20)
 
@@ -155,7 +156,7 @@ class TodoResponse(BaseModel):
     assignee_ids: list[uuid.UUID]
     # Veraltet: erste zuständige Person (nur für alte PWA-Versionen, wird entfernt)
     assigned_to_user_id: uuid.UUID | None
-    due_date: datetime | None
+    due_date: TodoDueDate | None
     is_done: bool
     # Wer abgehakt hat (eine:r für alle)
     done_by_user_id: uuid.UUID | None

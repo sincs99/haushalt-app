@@ -73,6 +73,7 @@ from app.models import (
     User,
 )
 from app.services.locking import lock_row
+from app.services.todo_dates import utc_due_time
 
 # ---------------------------------------------------------------------------
 # Datentypen
@@ -869,7 +870,7 @@ def _describe_todo_done(ctx: TagContext) -> TagDescription:
     details = {
         "is_done": todo.is_done,
         "done_at": _iso(todo.done_at),
-        "due_date": _iso(todo.due_date),
+        "due_date": utc_due_time(todo.due_date).isoformat() if todo.due_date else None,
         # Alle Zuständigen, kommagetrennt (Scan-Seite zeigt "Zuständig: …")
         "assigned_user_name": ", ".join(
             name for name in (_member_display_name(ctx.db, ctx.household.id, uid) for uid in todo.assignee_ids) if name

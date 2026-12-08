@@ -23,6 +23,8 @@ from app.models import Expense, Settlement
 # int32-Spalten: 10^9 Rappen (10 Mio. CHF) lassen genug Abstand zu 2^31
 MAX_AMOUNT_RAPPEN = 10**9
 DATE_RANGE_YEARS = 10
+# Anzahl vergangener Monate, für die eine wiederkehrende Rechnung noch buchbar ist.
+RETRO_BOOKING_MONTHS = 12
 
 
 def first_of_month(d: date) -> date:

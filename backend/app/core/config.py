@@ -114,8 +114,7 @@ class Settings(BaseSettings):
     # Stand der Texte; bei Änderung erhöhen (wird am Konto gespeichert)
     legal_terms_version: str = "2026-10"
 
-    # Fehler-Monitoring (optional). Leer = aus. Es werden keine Inhalte der Haushalte
-    # und keine Personendaten mitgeschickt (send_default_pii=False).
+    # Fehler-Monitoring (optional). Leer = aus. init_sentry begrenzt die Datenerfassung.
     sentry_dsn: str = ""
     sentry_traces_sample_rate: float = 0.0
 

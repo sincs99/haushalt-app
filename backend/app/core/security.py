@@ -9,14 +9,28 @@ import jwt
 from app.core.config import settings
 
 ALGORITHM = "HS256"
+_BCRYPT_SHA256_PREFIX = "bcrypt_sha256$"
 
 
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode(), bcrypt.gensalt()).decode()
+    encoded = password.encode()
+    if len(encoded) <= 72:
+        return bcrypt.hashpw(encoded, bcrypt.gensalt()).decode("ascii")
+    # The API accepts 128 Unicode characters. The digest fits bcrypt's
+    # byte limit and preserves all characters in these longer passwords.
+    digest = hashlib.sha256(encoded).hexdigest().encode("ascii")
+    return _BCRYPT_SHA256_PREFIX + bcrypt.hashpw(digest, bcrypt.gensalt()).decode("ascii")
 
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode(), hashed_password.encode())
+    password = plain_password.encode()
+    if hashed_password.startswith(_BCRYPT_SHA256_PREFIX):
+        password = hashlib.sha256(password).hexdigest().encode("ascii")
+        hashed_password = hashed_password.removeprefix(_BCRYPT_SHA256_PREFIX)
+    else:
+        # bcrypt 4 ignored bytes beyond 72 when it wrote these existing hashes.
+        password = password[:72]
+    return bcrypt.checkpw(password, hashed_password.encode("ascii"))
 
 
 def create_access_token(user_id: str) -> str:

@@ -244,14 +244,9 @@ def upsert_meal_plan_entry(
         )
     else:
         stmt = stmt.on_conflict_do_nothing(index_elements=conflict)
-    if db.execute(stmt).rowcount != 1:
-        return None
-    return (
-        db.query(MealPlanEntry)
-        .filter(MealPlanEntry.household_id == household_id, MealPlanEntry.date == entry_date)
-        .populate_existing()
-        .one()
-    )
+    return db.scalars(
+        stmt.returning(MealPlanEntry), execution_options={"populate_existing": True}
+    ).one_or_none()
 
 
 def meal_plan_entry_payload(entry: MealPlanEntry) -> dict:

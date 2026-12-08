@@ -46,7 +46,7 @@ def test_book_other_household_bill_403(client, household_b, token_a, bill_b):
     assert resp.status_code == 403
 
 
-def test_book_creates_correct_shares(client, household_a, token_a, user_a, bill_a):
+def test_booking_without_selection_splits_between_all_members(client, household_a, token_a, user_a, user_a2, bill_a):
     resp = client.post(
         f"/api/households/{household_a.id}/recurring-bills/{bill_a.id}/book",
         headers={"Authorization": f"Bearer {token_a}"},
@@ -54,8 +54,10 @@ def test_book_creates_correct_shares(client, household_a, token_a, user_a, bill_
     assert resp.status_code == 201
     data = resp.json()
     shares = data["shares"]
-    assert len(shares) >= 1
-    assert sum(s["amount_rappen"] for s in shares) == bill_a.amount_rappen
+    assert {s["user_id"]: s["amount_rappen"] for s in shares} == {
+        str(user_a.id): bill_a.amount_rappen // 2,
+        str(user_a2.id): bill_a.amount_rappen // 2,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -89,6 +91,28 @@ def test_book_without_any_payer_rejected(client, db, household_a, token_a, user_
     resp = _book(client, household_a, token_a, bill_a)
     assert resp.status_code == 422
     assert resp.json()["detail"]["code"] == "BILL_PAYER_REQUIRED"
+
+
+def test_booking_charges_only_selected_members(client, household_a, token_a, user_a, user_a2, bill_a):
+    # A zahlt, B trägt allein den Betrag. Der Zahler muss nicht zu den Begünstigten gehören.
+    resp = _book(client, household_a, token_a, bill_a, {"participant_ids": [str(user_a2.id)]})
+    assert resp.status_code == 201
+    data = resp.json()
+    assert data["paid_by_user_id"] == str(user_a.id)
+    assert [(s["user_id"], s["amount_rappen"]) for s in data["shares"]] == [
+        (str(user_a2.id), bill_a.amount_rappen)
+    ]
+
+
+def test_booking_rejects_invalid_selection(client, household_a, token_a, user_a, user_b, bill_a):
+    for selected, code in [
+        ([], "NO_PARTICIPANTS"),
+        ([str(user_a.id)] * 2, "DUPLICATE_SHARE_USER"),
+        ([str(user_b.id)], "USERS_NOT_IN_HOUSEHOLD"),
+    ]:
+        resp = _book(client, household_a, token_a, bill_a, {"participant_ids": selected})
+        assert resp.status_code == 422
+        assert resp.json()["detail"]["code"] == code
 
 
 def test_book_payer_must_be_member(client, household_a, token_a, user_a, user_b, bill_a):

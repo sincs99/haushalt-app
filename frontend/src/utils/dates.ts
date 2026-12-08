@@ -59,11 +59,9 @@ export function expandEventToDays(startsAt: string, endsAt: string | null | unde
   return days
 }
 
-/** Hilfsfunktion: Differenz in Tagen */
-function daysBetween(dateA: string, dateB: string): number {
-  const a = new Date(dateA + 'T00:00:00')
-  const b = new Date(dateB + 'T00:00:00')
-  return Math.round((b.getTime() - a.getTime()) / (1000 * 60 * 60 * 24))
+/** Differenz zweier ISO-Kalendertage, unabhängig von Zeitzone und Sommerzeit. */
+export function daysBetween(dateA: string, dateB: string): number {
+  return (Date.parse(dateB) - Date.parse(dateA)) / 86_400_000
 }
 
 /** Hilfsfunktion: Einen Tag addieren → YYYY-MM-DD */

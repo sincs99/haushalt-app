@@ -12,6 +12,7 @@ import uuid as uuid_mod
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -165,6 +166,31 @@ def materialization_start(last_due: date | None, anchor: date, today: date) -> d
     return start
 
 
+def ensure_due_chores(db: Session, household, today: date) -> None:
+    """Fill a gap on the first dashboard, badge or widget read after a due date."""
+    from app.models import Chore, ChoreAssignment
+
+    # A preview already covers most reads. Look up the latest scheduled date
+    # before acquiring any locks, using the (chore_id, due_date) index.
+    last_due = (
+        db.query(func.max(ChoreAssignment.due_date))
+        .filter(
+            ChoreAssignment.chore_id == Chore.id,
+            or_(ChoreAssignment.completed_at.is_(None), ChoreAssignment.due_date <= today),
+        )
+        .correlate(Chore)
+        .scalar_subquery()
+    )
+    schedules = db.query(Chore, last_due).filter(
+        Chore.household_id == household.id, Chore.active.is_(True), Chore.anchor_date <= today,
+    )
+    for chore, last in schedules:
+        start = materialization_start(last, chore.anchor_date, today)
+        if next_due_dates(chore, start, today):
+            materialize_and_emit(db, household)
+            return
+
+
 def materialize_due_assignments(db: Session, household) -> list:
     """
     Erzeugt fällige ``ChoreAssignment``-Einträge für alle aktiven Chores
@@ -179,8 +205,6 @@ def materialize_due_assignments(db: Session, household) -> list:
     zusätzlich fängt ein ``begin_nested()``-Savepoint einen ``IntegrityError``
     (Duplikat auf ``(chore_id, due_date)``) ab, ohne die Transaktion zu verlieren.
     """
-    from sqlalchemy import or_
-
     from app.models import Chore, ChoreAssignment, HouseholdMember
 
     today = today_in_tz(household.timezone)
@@ -198,6 +222,8 @@ def materialize_due_assignments(db: Session, household) -> list:
     chores = (
         db.query(Chore)
         .filter(Chore.household_id == household.id, Chore.active == True)  # noqa: E712
+        .order_by(Chore.id)
+        .populate_existing()
         .with_for_update()
         .all()
     )

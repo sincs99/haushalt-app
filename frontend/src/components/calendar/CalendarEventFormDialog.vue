@@ -4,13 +4,13 @@
  * Zeiten sind Wanduhrzeiten in Haushaltszeit (ohne Offset); Bearbeiten sendet
  * nur geänderte Felder (CASA-09). Geöffnet wird über `openCreate` / `openEdit`.
  */
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { PhTrash } from '@phosphor-icons/vue'
 import { useCalendarStore } from '../../stores/calendar'
 import { useAuthStore } from '../../stores/auth'
 import { useAsyncAction } from '../../composables/useAsyncAction'
-import { eventTime, eventDate, localDateString } from '../../utils/dates'
+import { addCalendarDays, daysBetween, eventTime, eventDate, localDateString } from '../../utils/dates'
 import { formatDayHeader as formatDayHeaderIn } from '../../utils/calendarView'
 import { changedEventFields } from '../../utils/eventEdit'
 import type { CalendarEvent, CalendarEventCreatePayload, EventReminder } from '../../types'
@@ -51,7 +51,19 @@ const formParticipants = ref<string[]>([])
 const formNote = ref('')
 const formReminder = ref<EventReminder>('none')
 const REMINDER_OPTIONS: EventReminder[] = ['none', '15m', '1h', '1d']
-const formEndDate = ref('')
+const existingEndDate = ref('')
+const newEventDurationDays = ref<number | null>(0)
+const formEndDate = computed({
+  get(): string {
+    if (editingEvent.value) return existingEndDate.value
+    if (!formDate.value || newEventDurationDays.value === null) return ''
+    return addCalendarDays(formDate.value, newEventDurationDays.value)
+  },
+  set(end: string) {
+    if (editingEvent.value) existingEndDate.value = end
+    else newEventDurationDays.value = end && formDate.value ? daysBetween(formDate.value, end) : null
+  },
+})
 const formEndDateError = ref('')
 const EVENT_FORM_ID = 'calendar-event-form'
 
@@ -61,7 +73,7 @@ function openCreate(defaultDate: string) {
   formTitle.value = ''
   // Default: heute oder selectedDay
   formDate.value = defaultDate || localDateString(new Date())
-  formEndDate.value = formDate.value  // Default: Enddatum = Startdatum
+  newEventDurationDays.value = 0
   formEndDateError.value = ''
   formAllDay.value = false
   formStartTime.value = '09:00'
@@ -214,6 +226,7 @@ defineExpose({ openCreate, openEdit })
           id="event-date"
           v-model="formDate"
           type="date"
+          required
           class="form-input"
         />
       </div>
@@ -228,18 +241,19 @@ defineExpose({ openCreate, openEdit })
           class="form-input"
           :class="{ 'form-input--error': formEndDateError }"
           :min="formDate"
+          :disabled="!formDate"
         />
         <p v-if="formEndDateError" class="form-error">{{ formEndDateError }}</p>
       </div>
 
       <!-- Ganztägig Toggle -->
-      <div class="form-field form-field--toggle">
-        <label class="form-label">{{ t('calendar.allDayToggle') }}</label>
-        <label class="toggle">
+      <label class="form-field form-field--toggle">
+        <span class="form-label">{{ t('calendar.allDayToggle') }}</span>
+        <span class="toggle">
           <input v-model="formAllDay" type="checkbox" class="toggle__input" />
           <span class="toggle__slider" />
-        </label>
-      </div>
+        </span>
+      </label>
 
       <!-- Start / End Zeit (nur wenn nicht ganztägig) -->
       <div v-if="!formAllDay" class="form-row">
@@ -441,9 +455,19 @@ defineExpose({ openCreate, openEdit })
 }
 
 .toggle__input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  margin: 0;
+  width: 100%;
+  height: 100%;
   opacity: 0;
-  width: 0;
-  height: 0;
+  cursor: pointer;
+}
+
+.toggle__input:focus-visible + .toggle__slider {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
 }
 
 .toggle__slider {

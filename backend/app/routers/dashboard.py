@@ -1,5 +1,5 @@
 """
-Dashboard-Endpoint – Read-only Aggregation aller Household-Sektionen.
+Dashboard-Endpoint für die Übersicht eines Haushalts.
 
 Liefert eine kompakte Übersicht mit Todos, Chores, Shopping, Finance und Events
 für die Dashboard-View im Frontend.
@@ -8,7 +8,6 @@ für die Dashboard-View im Frontend.
 import uuid
 import zoneinfo
 from datetime import date, datetime, timezone
-from datetime import time as dt_time
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -34,13 +33,9 @@ from app.models import (
 )
 from app.services.attention import CHORE_LOOKBACK, attention_count
 from app.services.balance_service import compute_user_saldo
-from app.services.chore_scheduler import today_in_tz
+from app.services.chore_scheduler import ensure_due_chores, today_in_tz
 from app.services.event_times import on_day, to_household_time
-
-
-def _as_utc(dt: datetime) -> datetime:
-    """SQLite liefert naive Werte (gespeichert als UTC), PostgreSQL aware."""
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+from app.services.todo_dates import TodoDueDate, start_of_due_day, utc_due_time
 
 # ---------------------------------------------------------------------------
 # Pydantic Schemas
@@ -55,7 +50,7 @@ class DashboardAssignee(BaseModel):
 class DashboardTodoItem(BaseModel):
     id: uuid.UUID
     title: str
-    due_date: datetime | None
+    due_date: TodoDueDate | None
     is_overdue: bool
     type: str  # "todo" oder "chore"
     # Zuständige, die noch Mitglied sind (leer = offen für alle)
@@ -170,9 +165,8 @@ def get_dashboard(
     household = db.get(Household, household_id)
     tz = zoneinfo.ZoneInfo(household.timezone or "Europe/Zurich")
     today = today_in_tz(household.timezone)
-    # Tagesgrenzen in Haushaltszeit, explizit nach UTC (Termine und Fälligkeiten sind
-    # in UTC gespeichert; SQLite würde den Offset beim Vergleich sonst verwerfen)
-    today_start = datetime.combine(today, dt_time.min, tzinfo=tz).astimezone(timezone.utc)
+    today_start = start_of_due_day(today)
+    ensure_due_chores(db, household, today)
 
     # Aktuelle Mitglieder mit Namen: Zuweisungen an Ex-Mitglieder gelten als
     # "niemand" (PD-H1, wie Badge/Widget)
@@ -235,7 +229,7 @@ def get_dashboard(
             id=t.id,
             title=t.title,
             due_date=t.due_date,
-            is_overdue=t.due_date is not None and _as_utc(t.due_date) < today_start,
+            is_overdue=t.due_date is not None and utc_due_time(t.due_date) < today_start,
             type="todo",
             assignees=assignees_of(t.assignee_ids),
         )
@@ -453,4 +447,5 @@ def get_badge(
 ):
     """Was heute für die aufrufende Person ansteht (siehe services/attention.py)."""
     household = db.get(Household, household_id)
+    ensure_due_chores(db, household, today_in_tz(household.timezone))
     return BadgeResponse(count=attention_count(db, household, membership.user_id))

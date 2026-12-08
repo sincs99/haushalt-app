@@ -3,10 +3,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
+import bcrypt
 import pytest
 
 from app.core.config import settings
 from app.core.error_codes import ErrorCode
+from app.core.security import hash_password, verify_password
 from app.models import (
     Expense,
     ExpenseShare,
@@ -41,6 +43,27 @@ def _auth(token):
 
 def _token_from(mail: Mail) -> str:
     return mail.text.split("?token=", 1)[1].split()[0]
+
+
+@pytest.mark.parametrize("password", ["short password", "ä" * 36])
+def test_bcrypt_upgrade_keeps_raw_format_through_72_bytes(password):
+    stored = hash_password(password)
+    assert bcrypt.checkpw(password.encode(), stored.encode("ascii"))
+    assert verify_password(password, stored)
+
+
+def test_bcrypt_upgrade_preserves_existing_passwords_and_full_unicode_input():
+    # The previous bcrypt backend kept the first 72 bytes, including partial
+    # UTF-8 sequences. Existing accounts must still accept their original input.
+    password = "a" + "ä" * 60
+    legacy_hash = bcrypt.hashpw(password.encode()[:72], bcrypt.gensalt(rounds=4)).decode()
+    assert verify_password(password, legacy_hash)
+    assert not verify_password("incorrect", legacy_hash)
+
+    new_hash = hash_password(password)
+    assert new_hash.startswith("bcrypt_sha256$")
+    assert verify_password(password, new_hash)
+    assert not verify_password(password + "!", new_hash)
 
 
 # ---------------------------------------------------------------------------

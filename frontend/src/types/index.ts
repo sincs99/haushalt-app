@@ -207,6 +207,12 @@ export interface RecurringBillUpdatePayload {
   paid_by_user_id?: string | null
 }
 
+export interface RecurringBillBooking {
+  paid_by_user_id?: string
+  month?: string
+  participant_ids?: string[]
+}
+
 // ── Finance Summary ──
 
 export interface CategorySummary {
@@ -221,6 +227,7 @@ export interface PendingBillInfo {
   day_of_month: number
   category: string | null
   is_booked_this_month: boolean
+  booked_months: string[]
   paid_by_user_id: string | null
 }
 

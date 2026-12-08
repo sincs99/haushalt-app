@@ -1,6 +1,6 @@
 import api from '../api/client'
 import { deleteIdempotent } from './http'
-import type { Budget, BudgetUpsertPayload, RecurringBill, RecurringBillCreatePayload, RecurringBillUpdatePayload, FinanceSummary, Expense } from '../types'
+import type { Budget, BudgetUpsertPayload, RecurringBill, RecurringBillBooking, RecurringBillCreatePayload, RecurringBillUpdatePayload, FinanceSummary, Expense } from '../types'
 
 export interface FinanceRepository {
   // Budget
@@ -13,7 +13,7 @@ export interface FinanceRepository {
   updateBill(householdId: string, billId: string, payload: RecurringBillUpdatePayload): Promise<RecurringBill>
   removeBill(householdId: string, billId: string): Promise<void>
   /** `month` (YYYY-MM-01): vergessenen Monat nachbuchen (max. 12 Monate zurück, PD-F4) */
-  bookBill(householdId: string, billId: string, paidByUserId?: string, month?: string): Promise<Expense>
+  bookBill(householdId: string, billId: string, booking?: RecurringBillBooking): Promise<Expense>
 
   // Finance Summary
   getSummary(householdId: string, month?: string): Promise<FinanceSummary>
@@ -71,14 +71,10 @@ export function createOnlineFinanceRepository(): FinanceRepository {
       )
     },
 
-    async bookBill(householdId, billId, paidByUserId, month) {
-      // Ohne Zahler gilt der Standard-Zahler der Rechnung, ohne Monat der aktuelle
-      const body: Record<string, string> = {}
-      if (paidByUserId) body.paid_by_user_id = paidByUserId
-      if (month) body.month = month
+    async bookBill(householdId, billId, booking) {
       const { data } = await api.post<Expense>(
         `/api/households/${householdId}/recurring-bills/${billId}/book`,
-        Object.keys(body).length ? body : undefined,
+        booking,
       )
       return data
     },

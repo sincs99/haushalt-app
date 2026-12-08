@@ -246,6 +246,11 @@ git checkout <commit-hash>
 docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
 ```
 
+Seit dem Update auf bcrypt 5 verwendet Casa für neu gesetzte Passwörter über
+72 UTF-8-Byte das Format `bcrypt_sha256`. Wer auf einen älteren Stand zurückgeht,
+muss für betroffene Konten ein neues Passwort setzen lassen. Vorhandene Hashes
+und neu gesetzte Passwörter bis einschliesslich 72 Byte bleiben kompatibel.
+
 Mit Migration startet alter Code gegen die neuere DB nicht (Alembic kennt die Revision nicht) —
 dann 4.2.
 
@@ -438,8 +443,8 @@ Dateien): Default 5 Dateien à 10 MB pro Container, anpassbar mit `LOG_MAX_SIZE`
 `.env.prod`. Die Einstellung gilt erst für neu erstellte Container (`up -d` nach der Änderung).
 Fehlersuche: `docker compose -f docker-compose.prod.yml logs --since 1h backend`.
 
-Ein Error-Tracking-Dienst (z. B. Sentry) ist nicht eingebaut; Fehler erscheinen als Traceback im
-Backend-Log.
+Fehler erscheinen im Backend-Log. Mit konfigurierter `SENTRY_DSN` erfasst Sentry sie
+zusätzlich (siehe Abschnitt 9).
 
 ---
 
@@ -494,6 +499,8 @@ powercfg /change hibernate-timeout-ac 0
 Backend-Prozesse die Rate-Limit-Zähler und die Socket.IO-Räume, und Logout/Sperren
 trennen die Verbindungen eines Users in jedem Prozess (Kontrollkanal `casa:socket-control`).
 
+Beim Wechsel von Redis 7 auf 8.12 beginnt der Cache leer. Dabei werden die temporären Rate-Limit-Zähler zurückgesetzt. Haushaltsdaten bleiben in PostgreSQL. Der Container-Test der CI ersetzt den alten Cache und prüft die Verbindung zum neuen über das Backend-Netz.
+
 Mehr Worker einschalten (CPU-Kerne beachten, 2–4 reichen lange):
 
 ```
@@ -506,7 +513,7 @@ vorübergehend im Speicher weiter; Socket-Events erreichen dann nur noch Clients
 
 ## 9. Fehler-Monitoring (Sentry)
 
-Optional, ohne Personendaten (`send_default_pii=False`):
+Optionales Fehler-Monitoring. Die SDK-Konfiguration deaktiviert die automatische Erfassung von Benutzerinformationen, Cookies, Request-Headern, Query-Parametern, HTTP-Inhalten, SQL-Daten, lokalen Variablen und KI-Ein- und Ausgaben.
 
 ```
 SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project>

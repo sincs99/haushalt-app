@@ -1,8 +1,9 @@
 """KI-Assistent: Opt-in, fehlender Schlüssel, Tageslimit, Refusal, Schema, Mitgliedschaft.
 
-Der Anthropic-Client wird immer gemockt — kein Test ruft die echte API auf.
+Alle Aufrufe arbeiten mit Testantworten, einschliesslich des SDK-Transporttests.
 """
 
+import json
 import uuid
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -75,6 +76,42 @@ def _response(parsed, stop_reason="end_turn", category=None, input_tokens=120, o
         usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
         model="claude-opus-5-5",
     )
+
+
+def test_structured_recipe_round_trip_through_sdk(monkeypatch):
+    recipe = _recipe_output()
+
+    def reply(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/messages"
+        payload = json.loads(request.content)
+        assert payload["output_config"]["format"]["type"] == "json_schema"
+        assert payload["fallbacks"] == "default"
+        return httpx2.Response(
+            200,
+            json={
+                "id": "test-recipe",
+                "type": "message",
+                "role": "assistant",
+                "model": ai_client.MODEL,
+                "stop_reason": "end_turn",
+                "stop_sequence": None,
+                "content": [{"type": "text", "text": recipe.model_dump_json()}],
+                "usage": {"input_tokens": 8, "output_tokens": 12},
+            },
+        )
+
+    http_client = httpx2.Client(transport=httpx2.MockTransport(reply))
+    with anthropic.Anthropic(api_key="test", http_client=http_client) as sdk:
+        monkeypatch.setattr(ai_client, "get_client", lambda: sdk)
+        result = ai_client.call_structured(
+            system="Recipe",
+            user_content="Risotto",
+            output_model=RecipeOutput,
+            effort="low",
+            max_tokens=500,
+        )
+    assert result.output == recipe
+    assert result.usage.output_tokens == 12
 
 
 @pytest.fixture()

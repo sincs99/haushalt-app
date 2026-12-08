@@ -295,6 +295,25 @@ def test_restore_foreign_household_403(client, household_b, token_a, expense_b):
 # ---------------------------------------------------------------------------
 
 
+def test_booked_months_follow_booking_delete_and_restore(client, db, household_a, token_a, user_a, bill_a):
+    current = first_of_month(_today(db, household_a))
+    earliest = add_months(current, -12).isoformat()
+    assert _book(client, household_a, bill_a, token_a).status_code == 201
+    retro = _book(client, household_a, bill_a, token_a, month=earliest)
+    assert retro.status_code == 201
+    url = _url(household_a, f"/expenses/{retro.json()['id']}")
+
+    def booked_months():
+        summary = client.get(_url(household_a, "/finance-summary"), headers=_h(token_a)).json()
+        return next(b["booked_months"] for b in summary["pending_bills"] if b["id"] == str(bill_a.id))
+
+    assert booked_months() == [current.isoformat(), earliest]
+    assert client.delete(url, headers=_h(token_a)).status_code == 204
+    assert booked_months() == [current.isoformat()]
+    assert client.post(url + "/restore", headers=_h(token_a)).status_code == 200
+    assert booked_months() == [current.isoformat(), earliest]
+
+
 def test_retro_booking_past_month(client, db, household_a, token_a, user_a, bill_a):
     current = first_of_month(_today(db, household_a))
     last_month = add_months(current, -1)

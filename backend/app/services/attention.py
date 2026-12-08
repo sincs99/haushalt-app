@@ -19,7 +19,7 @@ Austritt werden sie zwar freigegeben, Altbestand kann sie aber noch enthalten.
 import uuid
 import zoneinfo
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import exists, not_, or_
 from sqlalchemy.orm import Session, selectinload
@@ -36,6 +36,7 @@ from app.models import (
     Todo,
     TodoAssignee,
 )
+from app.services.todo_dates import start_of_due_day, utc_due_time
 
 # Ämtli, die länger offen sind, zählen nicht mehr (der Putzplan zeigt
 # ohnehin nur die letzten 14 Tage).
@@ -63,17 +64,11 @@ def household_today(household: Household) -> date:
     return datetime.now(timezone.utc).astimezone(_tz(household)).date()
 
 
-def _as_utc(dt: datetime) -> datetime:
-    # SQLite liefert naive Datetimes zurück
-    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
-
-
 def due_items(db: Session, household: Household, user_id: uuid.UUID, locale: str = "de") -> list[DueItem]:
     """Alle heute anstehenden Dinge, Überfälliges zuerst."""
-    tz = _tz(household)
     today = household_today(household)
-    start_of_today = datetime.combine(today, time.min, tzinfo=tz).astimezone(timezone.utc)
-    end_of_today = datetime.combine(today, time.max, tzinfo=tz).astimezone(timezone.utc)
+    start_of_today = start_of_due_day(today)
+    tomorrow = start_of_today + timedelta(days=1)
     items: list[DueItem] = []
     member_ids = db.query(HouseholdMember.user_id).filter(HouseholdMember.household_id == household.id)
 
@@ -86,7 +81,7 @@ def due_items(db: Session, household: Household, user_id: uuid.UUID, locale: str
             Todo.household_id == household.id,
             Todo.is_done == False,  # noqa: E712
             Todo.due_date.isnot(None),
-            Todo.due_date <= end_of_today,
+            Todo.due_date < tomorrow,
             or_(
                 exists().where(TodoAssignee.todo_id == Todo.id, TodoAssignee.user_id == user_id),
                 not_(exists().where(TodoAssignee.todo_id == Todo.id, TodoAssignee.user_id.in_(member_ids))),
@@ -96,7 +91,7 @@ def due_items(db: Session, household: Household, user_id: uuid.UUID, locale: str
         .all()
     )
     items += [
-        DueItem("todo", t.title, _as_utc(t.due_date) < start_of_today, user_id in t.assignee_ids)
+        DueItem("todo", t.title, utc_due_time(t.due_date) < start_of_today, user_id in t.assignee_ids)
         for t in todos
     ]
 

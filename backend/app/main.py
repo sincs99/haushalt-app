@@ -62,7 +62,7 @@ install_tag_token_redaction()
 
 
 def init_sentry() -> bool:
-    """Fehler-Monitoring, nur mit SENTRY_DSN. Keine Personendaten (send_default_pii=False)."""
+    """Fehler-Monitoring mit konfigurierter DSN und eingeschränkter Datenerfassung."""
     dsn = settings.sentry_dsn.strip()
     if not dsn:
         return False
@@ -72,7 +72,16 @@ def init_sentry() -> bool:
         dsn=dsn,
         environment=settings.environment,
         traces_sample_rate=settings.sentry_traces_sample_rate,
-        send_default_pii=False,
+        data_collection={
+            "user_info": False,
+            "cookies": {"mode": "off"},
+            "http_headers": {"request": {"mode": "off"}},
+            "url_query_params": {"mode": "off"},
+            "http_bodies": [],
+            "database_query_data": False,
+            "stack_frame_variables": False,
+            "gen_ai": {"inputs": False, "outputs": False},
+        },
     )
     return True
 

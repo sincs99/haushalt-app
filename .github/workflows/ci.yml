@@ -4,6 +4,8 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
 
 permissions:
   contents: read
@@ -14,15 +16,16 @@ concurrency:
 
 jobs:
   backend:
+    if: github.event_name != 'schedule'
     name: Backend (ruff, pytest)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -47,6 +50,7 @@ jobs:
   # Echte PostgreSQL-DB: Migrationen (hoch + eine zurück + wieder hoch) und die
   # pg-Lane (tests/pg/: Races, Locks, Drift-Check Modelle ↔ Migrationen).
   backend-postgres:
+    if: github.event_name != 'schedule'
     name: Backend (PostgreSQL 16, alembic, pytest -m pg)
     runs-on: ubuntu-latest
     defaults:
@@ -73,9 +77,9 @@ jobs:
       JWT_SECRET_KEY: ci-only-secret-key-for-tests-min-32-chars-xyz
       CORS_ORIGINS: http://localhost:5173
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -123,15 +127,16 @@ jobs:
         run: scripts/restore-drill.sh
 
   frontend:
+    if: github.event_name != 'schedule'
     name: Frontend (locales, typecheck, vitest)
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: frontend
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -153,6 +158,7 @@ jobs:
   # FastAPI/Socket.IO + Vite. playwright.config.ts migriert die DB und startet
   # Backend (Port 8100) und Frontend (Port 5180) selbst.
   e2e:
+    if: github.event_name != 'schedule'
     name: E2E (Playwright, PostgreSQL 16)
     runs-on: ubuntu-latest
     defaults:
@@ -176,9 +182,9 @@ jobs:
       E2E_DATABASE_URL: postgresql://casa:casa@localhost:5432/casa_e2e
       E2E_PYTHON: python
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
           cache: pip
@@ -188,7 +194,7 @@ jobs:
         working-directory: backend
         run: pip install -r requirements.txt
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
           cache: npm
@@ -205,13 +211,71 @@ jobs:
 
       - name: Upload Playwright report
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: playwright-report
           path: |
             frontend/playwright-report/
             frontend/test-results/
           retention-days: 7
+
+  container-smoke:
+    name: Production images (Nginx, API, WebSocket, Redis)
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: docker-compose.prod.yml
+      COMPOSE_ENV_FILES: .env.prod
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Start isolated production stack
+        run: |
+          cat > .env.prod <<EOF
+          POSTGRES_PASSWORD=$(openssl rand -hex 24)
+          JWT_SECRET_KEY=$(openssl rand -hex 32)
+          CORS_ORIGINS=http://frontend
+          NPM_NETWORK=casa-ci-proxy
+          NPM_TRUSTED_PROXY_IP=127.0.0.1
+          EOF
+          docker network create casa-ci-proxy
+          # Rehearse replacement of the previous, non-persistent cache.
+          cat > "$RUNNER_TEMP/redis7.yml" <<'EOF'
+          services:
+            redis:
+              image: redis:7-alpine
+          EOF
+          docker compose -f docker-compose.prod.yml -f "$RUNNER_TEMP/redis7.yml" up -d --wait redis
+          docker compose exec -T redis redis-cli set ci:old-cache marker
+          docker compose up -d --build --wait --wait-timeout 180
+      - name: Check SPA routing, API proxy, WebSocket and cache
+        run: |
+          docker compose exec -T frontend nginx -t
+          docker compose exec -T backend python - <<'PY'
+          import json
+          from urllib.request import urlopen
+          from redis import Redis
+          from websockets.sync.client import connect
+
+          def get(path):
+              with urlopen("http://frontend" + path, timeout=10) as response:
+                  return response.read()
+
+          index = get("/")
+          assert b'id="app"' in index and b'/assets/' in index
+          assert get("/calendar") == index
+          assert json.loads(get("/api/health")) == {"status": "ok", "db": True}
+          with connect("ws://frontend/socket.io/?EIO=4&transport=websocket", proxy=None) as ws:
+              packet = ws.recv(timeout=10)
+              assert packet.startswith("0") and json.loads(packet[1:])["sid"]
+          cache = Redis.from_url("redis://redis:6379/0")
+          assert cache.ping()
+          assert cache.get("ci:old-cache") is None
+          assert cache.set("ci:smoke", "ok", ex=60) and cache.get("ci:smoke") == b"ok"
+          PY
+      - name: Show service status on failure
+        if: failure()
+        run: docker compose ps -a && docker compose logs --tail=45
 
   # Eigener Job ohne `needs`: läuft parallel und blockiert die Test-Jobs nicht.
   # Ein roter Audit bedeutet "neue Advisory" — Befunde werden in
@@ -220,13 +284,13 @@ jobs:
     name: Dependency audit (pip-audit, npm audit)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7.1.0
         with:
           python-version: "3.12"
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: 22
 
@@ -238,11 +302,11 @@ jobs:
         continue-on-error: true
         run: pip-audit -r backend/requirements.txt --desc on
 
-      - name: npm audit (frontend, runtime deps, high+)
+      - name: npm audit (frontend, runtime and development)
         id: npm_audit
         continue-on-error: true
         working-directory: frontend
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --audit-level=moderate
 
       - name: Fail if any audit found vulnerabilities
         if: steps.pip_audit.outcome == 'failure' || steps.npm_audit.outcome == 'failure'

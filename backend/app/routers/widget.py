@@ -37,6 +37,7 @@ from app.models import (
     WidgetToken,
 )
 from app.services.attention import due_items, household_today
+from app.services.chore_scheduler import ensure_due_chores
 from app.services.event_times import on_day, to_household_time
 from app.services.locking import lock_household
 from app.services.membership import locked_membership
@@ -239,6 +240,7 @@ def widget_summary(
     tz = zoneinfo.ZoneInfo(household.timezone or "Europe/Zurich")
     today = household_today(household)
 
+    ensure_due_chores(db, household, today)
     due = due_items(db, household, token.user_id, locale=lang)
 
     shopping_query = db.query(ShoppingItem).filter(

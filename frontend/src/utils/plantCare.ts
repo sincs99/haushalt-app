@@ -1,4 +1,5 @@
-import type { AiPlantCareAdvice, PlantCareStatus, PlantCareStatusTask, PlantCareTask } from '../types'
+import type { AiPlantCareAdvice, PlantCareStatusTask, PlantCareTask } from '../types'
+import { daysBetween } from './dates'
 
 type Translate = (key: string, params?: Record<string, unknown>) => string
 
@@ -7,28 +8,28 @@ export function careTaskName(task: Pick<PlantCareTask | PlantCareStatusTask, 'ca
   return task.label?.trim() || t(`plants.careTypes.${task.care_type}`)
 }
 
-/** Ganze Tage von heute (lokal) bis zum Datum "YYYY-MM-DD"; negativ = überfällig. */
-export function daysUntil(dateStr: string, now: Date = new Date()): number {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  const target = Date.UTC(y, m - 1, d)
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
-  return Math.round((target - today) / 86_400_000)
-}
-
 /** Fälligkeitstext: "Überfällig" / "Heute fällig" / "in n Tagen". */
-export function dueText(dateStr: string, t: Translate, now: Date = new Date()): string {
-  const diff = daysUntil(dateStr, now)
+export function dueText(dateStr: string, t: Translate, today: string): string {
+  const diff = daysBetween(today, dateStr)
   if (diff < 0) return t('plants.overdue')
   if (diff === 0) return t('plants.dueToday')
   return t('plants.dueIn', { n: diff })
 }
 
-export function waterTasks(item: PlantCareStatus): PlantCareStatusTask[] {
-  return item.tasks.filter(task => task.care_type === 'water')
-}
-
-export function isWaterDue(item: PlantCareStatus): boolean {
-  return waterTasks(item).some(task => task.due_today || task.overdue)
+/** Keep each due or completed task attached to its date, including the scope of the watering action. */
+export function plantCardCare(tasks: PlantCareStatusTask[], today: string) {
+  const water = tasks.filter(task => task.care_type === 'water')
+  const openWaterCount = water.filter(task => task.last_done_at !== today).length
+  const visibleTasks = tasks.filter((task, index) =>
+    index === 0 || task.next_due_at <= today || task.last_done_at === today || (water.length > 1 && task.care_type === 'water'),
+  )
+  return {
+    visibleTasks,
+    hasWater: water.length > 0,
+    openWaterCount,
+    waterDue: water.some(task => task.next_due_at <= today && task.last_done_at !== today),
+    wateredToday: water.length > 0 && openWaterCount === 0,
+  }
 }
 
 // ── KI-Pflegevorschlag → Pflegeaufgaben ──

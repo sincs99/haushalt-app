@@ -19,7 +19,6 @@ import BaseSkeleton from '../components/ui/BaseSkeleton.vue'
 import BaseAvatar from '../components/ui/BaseAvatar.vue'
 import BaseErrorState from '../components/ui/BaseErrorState.vue'
 import AssigneeAvatars from '../components/AssigneeAvatars.vue'
-import { dueText } from '../utils/plantCare'
 import type { DashboardTodoItem, DashboardEventItem, DashboardPetCareItem, DashboardPlantItem, DashboardReminderItem } from '../types'
 
 const router = useRouter()
@@ -218,7 +217,7 @@ function formatPetCareDue(item: DashboardPetCareItem): string {
 const plantsWater = computed(() => data.value?.plants_water ?? { due_count: 0, items: [] as DashboardPlantItem[] })
 
 function formatPlantDue(item: DashboardPlantItem): string {
-  return dueText(item.next_due_at, t)
+  return t(item.is_overdue ? 'plants.overdue' : 'plants.dueToday')
 }
 
 function formatReminderDate(isoString: string): string {

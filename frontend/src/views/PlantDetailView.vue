@@ -8,12 +8,13 @@ import { useSocket } from '../composables/useSocket'
 import { useToast } from '../composables/useToast'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { useLoader } from '../composables/useLoader'
+import { useHouseholdToday } from '../composables/useHouseholdToday'
 import { imageUploadErrorReason } from '../utils/imageUpload'
 import { useProtectedImage } from '../composables/useProtectedImage'
 import { usePhotoUpload } from '../composables/usePhotoUpload'
 import { formatDate } from '../utils/dates'
-import { careTaskName, daysUntil, dueText } from '../utils/plantCare'
-import type { AiPlantCareAdvice, Plant, PlantCareLog, PlantCareTask, PlantCareType } from '../types'
+import { careTaskName, dueText } from '../utils/plantCare'
+import type { AiPlantCareAdvice, Plant, PlantCareLog, PlantCareType } from '../types'
 import {
   PhArrowLeft, PhPencilSimple, PhPlus, PhCheck, PhTrash, PhCamera, PhPlant,
 } from '@phosphor-icons/vue'
@@ -33,6 +34,7 @@ const { on, off, onReconnect, offReconnect } = useSocket()
 const { showToast, notifyError } = useToast()
 const { run, isPending } = useAsyncAction()
 const { t } = useI18n()
+const today = useHouseholdToday()
 
 const plantId = computed(() => route.params.id as string)
 // Erst nach dem ersten Ladeversuch „nicht gefunden“ oder Fehler zeigen
@@ -90,13 +92,13 @@ async function loadAll() {
 const { loadError, reloading, reload } = useLoader(loadAll)
 
 onMounted(async () => {
-  await reload()
-  loaded.value = true
-
   on('plant_updated', handleSocketPlantUpdated)
   on('plant_deleted', handleSocketPlantDeleted)
   on('plant_care_logged', handleSocketCareLogged)
   onReconnect(handleReconnect)
+
+  await reload()
+  loaded.value = true
 })
 
 onUnmounted(() => {
@@ -134,10 +136,6 @@ function handleReconnect() {
 }
 
 // ── Helpers ──
-
-function isOverdue(task: PlantCareTask): boolean {
-  return daysUntil(task.next_due_at) < 0
-}
 
 function getMemberName(userId: string | null): string {
   if (!userId) return t('common.unknown')
@@ -411,24 +409,25 @@ async function handleDeleteTask() {
               </span>
               <span
                 class="care-task-card__due"
-                :class="{ 'care-task-card__due--overdue': isOverdue(task) }"
+                :class="{ 'care-task-card__due--overdue': task.next_due_at < today && task.last_done_at !== today }"
               >
-                {{ $t('plants.dueAt', { date: formatDate(task.next_due_at) }) }}
-                <span v-if="daysUntil(task.next_due_at) <= 0" class="due-badge"
-                  :class="isOverdue(task) ? 'due-badge--overdue' : 'due-badge--today'">
-                  {{ dueText(task.next_due_at, t) }}
+                <time :datetime="task.next_due_at">{{ $t('plants.nextCareDate', { date: formatDate(task.next_due_at) }) }}</time>
+                <span v-if="task.next_due_at <= today && task.last_done_at !== today" class="due-badge"
+                  :class="task.next_due_at < today ? 'due-badge--overdue' : 'due-badge--today'">
+                  {{ dueText(task.next_due_at, t, today) }}
                 </span>
               </span>
             </div>
             <div class="care-task-card__actions">
               <BaseButton
-                variant="primary"
+                :variant="task.next_due_at <= today && task.last_done_at !== today ? 'primary' : 'secondary'"
                 size="sm"
                 :loading="isPending(`complete-${task.id}`)"
+                :disabled="task.last_done_at === today"
                 @click="handleComplete(task.id)"
               >
-                <PhCheck :size="20" weight="bold" />
-                {{ $t('plants.complete') }}
+                <PhCheck :size="20" weight="bold" aria-hidden="true" />
+                {{ $t(task.last_done_at === today ? 'plants.doneToday' : 'plants.complete') }}
               </BaseButton>
               <button
                 class="icon-btn icon-btn--danger tap-target"
@@ -803,6 +802,7 @@ async function handleDeleteTask() {
 
 .care-task-card__content {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
@@ -810,6 +810,8 @@ async function handleDeleteTask() {
 
 .care-task-card__info {
   display: flex;
+  flex: 1 1 10rem;
+  overflow-wrap: anywhere;
   flex-direction: column;
   gap: var(--space-0-5);
   min-width: 0;

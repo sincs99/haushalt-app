@@ -6,7 +6,7 @@ import { captureHousehold as captureSharedHousehold } from '../utils/householdGu
 import { createOnlinePlantsRepository } from '../repositories/plantsRepository'
 import { createOnlineHouseholdsRepository } from '../repositories/householdsRepository'
 import { planAdvice, mergeCareNotes, selectPlan } from '../utils/plantCare'
-import { localDateString } from '../utils/dates'
+import { addCalendarDays, householdDateString } from '../utils/dates'
 import type {
   AiPlantCareAdvice, Plant, PlantCreatePayload, PlantUpdatePayload, PlantCareStatus, PlantCareStatusTask,
   PlantCareTask, PlantCareTaskCreatePayload, PlantCareTaskUpdatePayload, PlantCareLog,
@@ -14,11 +14,6 @@ import type {
 } from '../types'
 
 const CARE_LOG_LIMIT = 50
-
-function addDays(dateStr: string, days: number): string {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  return localDateString(new Date(y, m - 1, d + days))
-}
 
 function toStatusTask(task: PlantCareTask, today: string): PlantCareStatusTask {
   return {
@@ -59,6 +54,7 @@ export const usePlantsStore = defineStore('plants', () => {
   // Mutex gegen Doppel-Taps auf "Erledigt"
   const pendingCompletions = new Set<string>()
   let stateVersion = 0
+  let careRevision = 0
   let requestVersion = 0
   const latestRequests = new Map<string, number>()
 
@@ -78,10 +74,28 @@ export const usePlantsStore = defineStore('plants', () => {
 
   // ── Helpers ──
 
+  // A socket event or a confirmed write may arrive before an older GET.
+  // Repeat that read so even an initial load includes all other plants/tasks.
+  async function readCareSnapshot<T>(active: () => boolean, load: () => Promise<T>, apply: (data: T) => void) {
+    while (active()) {
+      const revision = careRevision
+      const result = await load()
+      if (!active()) return
+      if (revision === careRevision) {
+        apply(result)
+        return
+      }
+    }
+  }
+
+  function householdDay(now?: Date) {
+    return householdDateString(useAuthStore().currentHousehold?.timezone, now)
+  }
+
   function upsertStatusTask(task: PlantCareTask) {
     const item = careStatus.value.find(s => s.plant_id === task.plant_id)
     if (!item) return
-    const next = toStatusTask(task, localDateString())
+    const next = toStatusTask(task, householdDay())
     const idx = item.tasks.findIndex(t => t.task_id === task.id)
     if (idx !== -1) item.tasks[idx] = next
     else item.tasks.push(next)
@@ -107,7 +121,33 @@ export const usePlantsStore = defineStore('plants', () => {
   function prependLog(log: PlantCareLog) {
     if (log.plant_id !== careLogPlantId.value) return
     if (careLog.value.some(l => l.id === log.id)) return
+    careRevision++
     careLog.value = [log, ...careLog.value].slice(0, CARE_LOG_LIMIT)
+  }
+
+  function applyCareTask(task: PlantCareTask) {
+    careRevision++
+    upsertCareTask(task)
+    upsertStatusTask(task)
+  }
+
+  function applyDoneDate(plantId: string, taskId: string, day: string) {
+    const detail = careTasks.value.find(task => task.id === taskId)
+    const plant = careStatus.value.find(item => item.plant_id === plantId)
+    const summary = plant?.tasks.find(task => task.task_id === taskId)
+    if (detail && (!detail.last_done_at || detail.last_done_at < day)) {
+      upsertCareTask({
+        ...detail, last_done_at: day, next_due_at: addCalendarDays(day, detail.interval_days), notified_at: null,
+      })
+    }
+    if (plant && summary && (!summary.last_done_at || summary.last_done_at < day)) {
+      summary.last_done_at = day
+      summary.next_due_at = addCalendarDays(day, summary.interval_days)
+      const today = householdDay()
+      summary.due_today = summary.next_due_at === today
+      summary.overdue = summary.next_due_at < today
+      refreshFlags(plant)
+    }
   }
 
   // ── Plant Actions ──
@@ -138,12 +178,11 @@ export const usePlantsStore = defineStore('plants', () => {
     const active = captureRequest(householdId, 'careStatus')
 
     try {
-      const result = await repo.fetchCareStatus(householdId)
-      assertDataGeneration(actionGeneration)
-      if (active()) {
+      await readCareSnapshot(active, () => repo.fetchCareStatus(householdId), result => {
         careStatus.value = result
         careStatusError.value = false
-      }
+      })
+      assertDataGeneration(actionGeneration)
     } catch (scopeError) {
       assertDataGeneration(actionGeneration)
       if (isScopeChanged(scopeError)) throw scopeError
@@ -242,10 +281,10 @@ export const usePlantsStore = defineStore('plants', () => {
 
     if (careTasksPlantId.value !== plantId) careTasks.value = []
     careTasksPlantId.value = plantId
-    const tasks = await repo.fetchCareTasks(householdId, plantId)
-    // Antwort einer inzwischen verlassenen Pflanze verwerfen
+    await readCareSnapshot(active, () => repo.fetchCareTasks(householdId, plantId), tasks => {
+      careTasks.value = tasks
+    })
     assertDataGeneration(actionGeneration)
-    if (active() && careTasksPlantId.value === plantId) careTasks.value = tasks
   }
 
   async function createCareTask(plantId: string, payload: PlantCareTaskCreatePayload) {
@@ -257,10 +296,7 @@ export const usePlantsStore = defineStore('plants', () => {
 
     const created = await repo.createCareTask(householdId, plantId, payload)
     assertDataGeneration(actionGeneration)
-    if (active()) {
-      upsertCareTask(created)
-      upsertStatusTask(created)
-    }
+    if (active()) applyCareTask(created)
     return created
   }
 
@@ -273,10 +309,7 @@ export const usePlantsStore = defineStore('plants', () => {
 
     const updated = await repo.updateCareTask(householdId, plantId, taskId, payload)
     assertDataGeneration(actionGeneration)
-    if (active()) {
-      upsertCareTask(updated)
-      upsertStatusTask(updated)
-    }
+    if (active()) applyCareTask(updated)
     return updated
   }
 
@@ -298,26 +331,10 @@ export const usePlantsStore = defineStore('plants', () => {
     const previousTask = careTasks.value.find(task => task.id === taskId)
 
     // Optimistic: nächste Fälligkeit sofort berechnen
-    const today = localDateString()
-    const existing = careTasks.value.find(t => t.id === taskId)
     const statusTask = careStatus.value
       .find(s => s.plant_id === plantId)?.tasks.find(t => t.task_id === taskId)
     const previousStatusTask = statusTask ? { ...statusTask } : null
-    const intervalDays = existing?.interval_days ?? statusTask?.interval_days
-    if (intervalDays !== undefined) {
-      const nextDue = addDays(today, intervalDays)
-      if (existing) {
-        upsertCareTask({ ...existing, last_done_at: today, next_due_at: nextDue, notified_at: null })
-      }
-      if (statusTask) {
-        statusTask.last_done_at = today
-        statusTask.next_due_at = nextDue
-        statusTask.due_today = false
-        statusTask.overdue = false
-        const item = careStatus.value.find(s => s.plant_id === plantId)
-        if (item) refreshFlags(item)
-      }
-    }
+    applyDoneDate(plantId, taskId, householdDay())
     const optimisticTask = careTasks.value.find(task => task.id === taskId)
 
     try {
@@ -325,8 +342,7 @@ export const usePlantsStore = defineStore('plants', () => {
       // Server-Wahrheit übernehmen
       assertDataGeneration(actionGeneration)
       if (active()) {
-        upsertCareTask(task)
-        upsertStatusTask(task)
+        applyCareTask(task)
         if (log) prependLog(log)
       }
       return log ?? null
@@ -346,7 +362,7 @@ export const usePlantsStore = defineStore('plants', () => {
       throw error
     } finally {
       assertDataGeneration(actionGeneration)
-      pendingCompletions.delete(taskId)
+      if (active()) pendingCompletions.delete(taskId)
     }
   }
 
@@ -364,16 +380,23 @@ export const usePlantsStore = defineStore('plants', () => {
     const authStore = useAuthStore()
     const householdId = authStore.currentHouseholdId
     if (!householdId) return
+    const active = captureHousehold(householdId)
 
     try {
       const logs = await repo.waterAll(householdId)
       assertDataGeneration(actionGeneration)
-      logs.forEach(prependLog)
+      if (active() && logs.length) {
+        careRevision++
+        for (const log of logs) {
+          if (log.care_task_id) applyDoneDate(log.plant_id, log.care_task_id, householdDay(new Date(log.done_at)))
+          prependLog(log)
+        }
+      }
       return logs
     } finally {
       assertDataGeneration(actionGeneration)
       // Server-Wahrheit (auch bei Fehler, falls teilweise geschrieben wurde)
-      await fetchCareStatus()
+      if (active()) await fetchCareStatus()
       assertDataGeneration(actionGeneration)
     }
   }
@@ -434,6 +457,7 @@ export const usePlantsStore = defineStore('plants', () => {
     try {
       await repo.removeCareTask(householdId, plantId, taskId)
       assertDataGeneration(actionGeneration)
+      if (active()) handleCareTaskDeleted({ id: taskId, plant_id: plantId })
     } catch (error) {
       assertDataGeneration(actionGeneration)
       if (isScopeChanged(error)) throw error
@@ -458,9 +482,10 @@ export const usePlantsStore = defineStore('plants', () => {
 
     if (careLogPlantId.value !== plantId) careLog.value = []
     careLogPlantId.value = plantId
-    const log = await repo.fetchCareLog(householdId, plantId)
+    await readCareSnapshot(active, () => repo.fetchCareLog(householdId, plantId), log => {
+      careLog.value = log.slice(0, CARE_LOG_LIMIT)
+    })
     assertDataGeneration(actionGeneration)
-    if (active() && careLogPlantId.value === plantId) careLog.value = log.slice(0, CARE_LOG_LIMIT)
   }
 
   // ── Socket-Handler — Idempotent (Server gewinnt) ──
@@ -488,23 +513,15 @@ export const usePlantsStore = defineStore('plants', () => {
   }
 
   function handlePlantDeleted(data: { id: string }) {
+    careRevision++
     plants.value = plants.value.filter(p => p.id !== data.id)
     careStatus.value = careStatus.value.filter(s => s.plant_id !== data.id)
     if (careTasksPlantId.value === data.id) careTasks.value = []
     if (careLogPlantId.value === data.id) careLog.value = []
   }
 
-  function handleCareTaskCreated(task: PlantCareTask) {
-    upsertCareTask(task)
-    upsertStatusTask(task)
-  }
-
-  function handleCareTaskUpdated(task: PlantCareTask) {
-    upsertCareTask(task)
-    upsertStatusTask(task)
-  }
-
   function handleCareTaskDeleted(data: { id: string; plant_id?: string }) {
+    careRevision++
     careTasks.value = careTasks.value.filter(t => t.id !== data.id)
     removeStatusTask(data.id, data.plant_id)
   }
@@ -560,8 +577,8 @@ export const usePlantsStore = defineStore('plants', () => {
     handlePlantCreated,
     handlePlantUpdated,
     handlePlantDeleted,
-    handleCareTaskCreated,
-    handleCareTaskUpdated,
+    handleCareTaskCreated: applyCareTask,
+    handleCareTaskUpdated: applyCareTask,
     handleCareTaskDeleted,
     handleCareLogged,
   }

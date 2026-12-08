@@ -1,16 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRouter } from 'vue-router'
 import { usePlantsStore } from '../stores/plants'
 import { useAuthStore } from '../stores/auth'
 import { useSocket } from '../composables/useSocket'
 import { useToast } from '../composables/useToast'
 import { useAsyncAction } from '../composables/useAsyncAction'
 import { useLoader } from '../composables/useLoader'
-import { careTaskName, dueText, isWaterDue, mergeCareNotes } from '../utils/plantCare'
-import type { AiPlantCareAdvice, Plant, PlantCareLog, PlantCareStatus, PlantCareStatusTask } from '../types'
-import { PhPlant, PhPlus, PhDrop } from '@phosphor-icons/vue'
+import { useHouseholdToday } from '../composables/useHouseholdToday'
+import { formatDate } from '../utils/dates'
+import { careTaskName, dueText, mergeCareNotes, plantCardCare } from '../utils/plantCare'
+import type { AiPlantCareAdvice, Plant, PlantCareLog } from '../types'
+import { PhCaretRight, PhCheck, PhPlant, PhPlus, PhDrop } from '@phosphor-icons/vue'
 import AiPlantCareCard from '../components/AiPlantCareCard.vue'
 import PlantPhotoAvatar from '../components/PlantPhotoAvatar.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
@@ -24,7 +25,7 @@ import PageHeader from '../components/ui/PageHeader.vue'
 
 const plantsStore = usePlantsStore()
 const authStore = useAuthStore()
-const router = useRouter()
+const today = useHouseholdToday()
 const { on, off, onReconnect, offReconnect } = useSocket()
 const { notifyError } = useToast()
 const { run, isPending } = useAsyncAction()
@@ -97,32 +98,12 @@ watch(() => authStore.currentHouseholdId, (id) => {
   reload()
 })
 
-// ── Status-Helpers ──
-function statusFor(plantId: string): PlantCareStatus | undefined {
-  return plantsStore.careStatus.find(s => s.plant_id === plantId)
-}
-
-function hasWaterTask(plantId: string): boolean {
-  return !!statusFor(plantId)?.tasks.some(task => task.care_type === 'water')
-}
-
-function dueTasks(plantId: string) {
-  return statusFor(plantId)?.tasks.filter(task => task.due_today || task.overdue) ?? []
-}
-
-function nextTask(plantId: string) {
-  return statusFor(plantId)?.tasks[0]
-}
-
-function badgeState(plantId: string): 'overdue' | 'today' | 'ok' | 'none' {
-  const status = statusFor(plantId)
-  if (!status || status.tasks.length === 0) return 'none'
-  if (status.overdue) return 'overdue'
-  if (status.due_today) return 'today'
-  return 'ok'
-}
-
-const anyWaterDue = computed(() => plantsStore.careStatus.some(isWaterDue))
+const plantCards = computed(() => {
+  const byId = new Map(plantsStore.careStatus.map(s => [s.plant_id, plantCardCare(s.tasks, today.value)]))
+  return plantsStore.plants.map(plant => ({ plant, care: byId.get(plant.id) }))
+})
+const anyWaterDue = computed(() => plantCards.value.some(({ care }) => care?.waterDue))
+const wateringOne = computed(() => plantCards.value.some(({ plant }) => isPending(`water-${plant.id}`)))
 
 // ── Aktionen ──
 // Kein Undo: das Backend kann Pflege-Log-Einträge nicht löschen.
@@ -223,23 +204,6 @@ async function handleDelete() {
   if (ok) deletingPlantId.value = null
 }
 
-function openPlant(plantId: string) {
-  router.push(`/plants/${plantId}`)
-}
-
-// Kartenzeile: alle fälligen Aufgaben (z. B. "Giessen, Düngen"), sonst die nächste anstehende.
-// Nur die erste zu zeigen liess "Gegossen" wirkungslos erscheinen, wenn zugleich Düngen fällig war.
-function summary(plantId: string): { names: string; dueAt: string } | undefined {
-  const due = dueTasks(plantId)
-  const tasks = due.length > 0 ? due : [nextTask(plantId)].filter((task): task is PlantCareStatusTask => !!task)
-  if (tasks.length === 0) return undefined
-  return { names: tasks.map(task => careTaskName(task, t)).join(', '), dueAt: tasks[0].next_due_at }
-}
-
-function waterDue(plantId: string): boolean {
-  const status = statusFor(plantId)
-  return !!status && isWaterDue(status)
-}
 </script>
 
 <template>
@@ -288,7 +252,7 @@ function waterDue(plantId: string): boolean {
       />
 
       <!-- ═══ Alle fälligen giessen ═══ -->
-      <section v-if="anyWaterDue" class="section">
+      <section v-if="anyWaterDue || isPending('water-all')" class="section">
         <BaseCard>
           <h2 class="card-title">{{ $t('plants.overviewToday') }}</h2>
           <BaseButton
@@ -296,7 +260,7 @@ function waterDue(plantId: string): boolean {
             size="sm"
             class="water-all-btn"
             :loading="isPending('water-all')"
-            :disabled="isPending('water-all')"
+            :disabled="wateringOne"
             @click="handleWaterAll"
           >
             <PhDrop :size="20" weight="bold" />
@@ -307,63 +271,64 @@ function waterDue(plantId: string): boolean {
 
       <!-- ═══ Pflanzen-Karten ═══ -->
       <section class="section">
-        <div
-          v-for="plant in plantsStore.plants"
+        <article
+          v-for="{ plant, care } in plantCards"
           :key="plant.id"
           class="plant-card"
-          role="button"
-          tabindex="0"
-          @click="openPlant(plant.id)"
-          @keydown.enter.self="openPlant(plant.id)"
-          @keydown.space.self.prevent="openPlant(plant.id)"
+          :aria-label="plant.name"
         >
-          <div class="plant-card__header">
+          <RouterLink :to="`/plants/${plant.id}`" class="plant-card__header" :aria-label="plant.name">
             <PlantPhotoAvatar :photo-file-id="plant.photo_file_id" :plant-name="plant.name" size="sm" />
             <div class="plant-card__title">
-              <span class="plant-card__name">{{ plant.name }}</span>
+              <h2 class="plant-card__name">{{ plant.name }}</h2>
               <span v-if="plant.species || plant.location" class="plant-card__details">
                 {{ [plant.species, plant.location].filter(Boolean).join(' · ') }}
               </span>
             </div>
-            <span
-              v-if="badgeState(plant.id) === 'overdue'"
-              class="due-badge due-badge--overdue"
-            >{{ $t('plants.overdue') }}</span>
-            <span
-              v-else-if="badgeState(plant.id) === 'today'"
-              class="due-badge due-badge--today"
-            >{{ $t('plants.dueToday') }}</span>
-          </div>
+            <PhCaretRight :size="18" aria-hidden="true" />
+          </RouterLink>
 
-          <div v-if="summary(plant.id)" class="plant-card__next">
-            {{ summary(plant.id)!.names }}
-            · {{ dueText(summary(plant.id)!.dueAt, t) }}
-          </div>
-          <div v-else class="plant-card__next plant-card__next--empty">
+          <ul v-if="care?.visibleTasks.length" class="plant-card__tasks">
+            <li v-for="task in care.visibleTasks" :key="task.task_id" class="plant-card__task">
+              <span>{{ careTaskName(task, t) }}</span>
+              <span v-if="task.last_done_at === today" class="plant-card__done">{{ $t('plants.doneToday') }}</span>
+              <span v-else-if="task.next_due_at <= today" class="due-badge"
+                :class="task.next_due_at < today ? 'due-badge--overdue' : 'due-badge--today'">
+                {{ dueText(task.next_due_at, t, today) }}
+              </span>
+              <time v-if="task.next_due_at > today || task.last_done_at === today" :datetime="task.next_due_at">
+                {{ $t('plants.nextCareDate', { date: formatDate(task.next_due_at) }) }}
+              </time>
+            </li>
+          </ul>
+          <div v-else-if="care" class="plant-card__next--empty">
             {{ $t('plants.noTasksShort') }}
           </div>
 
           <div class="plant-card__actions">
             <button
               class="plant-card__delete tap-target"
-              @click.stop="deletingPlantId = plant.id"
-              :aria-label="$t('common.delete')"
+              @click="deletingPlantId = plant.id"
+              :aria-label="$t('plants.deleteNamed', { name: plant.name })"
             >
               {{ $t('common.delete') }}
             </button>
             <BaseButton
-              v-if="hasWaterTask(plant.id)"
-              :variant="waterDue(plant.id) ? 'primary' : 'secondary'"
+              v-if="care?.hasWater"
+              :variant="care.waterDue ? 'primary' : 'secondary'"
               size="sm"
               :loading="isPending(`water-${plant.id}`)"
-              :disabled="isPending(`water-${plant.id}`)"
-              @click.stop="handleWater(plant)"
+              :disabled="care.wateredToday || isPending('water-all')"
+              @click="handleWater(plant)"
             >
-              <PhDrop :size="20" weight="bold" />
-              {{ $t('plants.watered') }}
+              <PhCheck v-if="care.wateredToday" :size="20" weight="bold" aria-hidden="true" />
+              <PhDrop v-else :size="20" weight="bold" aria-hidden="true" />
+              <template v-if="care.wateredToday">{{ $t('plants.wateredToday') }}</template>
+              <template v-else-if="care.openWaterCount > 1">{{ $t('plants.recordWaterTasks', { n: care.openWaterCount }) }}</template>
+              <template v-else>{{ $t('plants.watered') }}</template>
             </BaseButton>
           </div>
-        </div>
+        </article>
       </section>
     </template>
 
@@ -457,25 +422,25 @@ function waterDue(plantId: string): boolean {
   padding: var(--space-4);
   margin-bottom: var(--space-3);
   box-shadow: var(--shadow-card);
-  cursor: pointer;
-  transition: transform var(--transition-fast);
 }
 
-.plant-card:focus-visible {
+.plant-card__header:focus-visible {
   outline: 2px solid var(--acc);
   outline-offset: 2px;
 }
 
-@media (hover: hover) {
-  .plant-card:hover {
-    transform: scale(1.01);
-  }
+.plant-card__header:hover .plant-card__name {
+  text-decoration: underline;
 }
 
 .plant-card__header {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  min-height: 44px;
+  color: var(--sub);
+  text-decoration: none;
+  border-radius: var(--radius-sm);
 }
 
 .plant-card__title {
@@ -486,6 +451,7 @@ function waterDue(plantId: string): boolean {
 }
 
 .plant-card__name {
+  margin: 0;
   font-size: var(--text-title-card);
   font-weight: var(--font-weight-semibold);
   color: var(--ink);
@@ -503,10 +469,34 @@ function waterDue(plantId: string): boolean {
   white-space: nowrap;
 }
 
-.plant-card__next {
-  margin-top: var(--space-2);
+.plant-card__tasks, .plant-card__next--empty {
+  margin: var(--space-2) 0 0;
+  padding: 0;
   font-size: var(--text-sm);
   color: var(--sub);
+}
+
+.plant-card__tasks {
+  display: grid;
+  gap: var(--space-2);
+  list-style: none;
+}
+
+.plant-card__task {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.plant-card__task > :first-child {
+  color: var(--ink);
+  font-weight: var(--font-weight-semibold);
+}
+
+.plant-card__done {
+  color: var(--color-success-strong);
 }
 
 .plant-card__next--empty {

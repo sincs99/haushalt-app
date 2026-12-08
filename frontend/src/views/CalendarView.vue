@@ -76,7 +76,7 @@ function refreshEvents(load: () => Promise<unknown>) {
 
 function handleMonthNavigate(offset: number) {
   const d = new Date(currentMonthDate.value)
-  d.setMonth(d.getMonth() + offset)
+  d.setMonth(d.getMonth() + offset, 1)
   currentMonthDate.value = d
   refreshEvents(loadMonthEvents)
 }

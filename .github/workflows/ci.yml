@@ -239,6 +239,14 @@ jobs:
           NPM_TRUSTED_PROXY_IP=127.0.0.1
           EOF
           docker network create casa-ci-proxy
+          # Rehearse replacement of the previous, non-persistent cache.
+          cat > "$RUNNER_TEMP/redis7.yml" <<'EOF'
+          services:
+            redis:
+              image: redis:7-alpine
+          EOF
+          docker compose -f docker-compose.prod.yml -f "$RUNNER_TEMP/redis7.yml" up -d --wait redis
+          docker compose exec -T redis redis-cli set ci:old-cache marker
           docker compose up -d --build --wait --wait-timeout 180
       - name: Check SPA routing, API proxy, WebSocket and cache
         run: |
@@ -262,6 +270,7 @@ jobs:
               assert packet.startswith("0") and json.loads(packet[1:])["sid"]
           cache = Redis.from_url("redis://redis:6379/0")
           assert cache.ping()
+          assert cache.get("ci:old-cache") is None
           assert cache.set("ci:smoke", "ok", ex=60) and cache.get("ci:smoke") == b"ok"
           PY
       - name: Show service status on failure

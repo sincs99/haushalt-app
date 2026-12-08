@@ -162,37 +162,51 @@ const nextBillId = computed(() => {
 // Buchen-Dialog: Zahler bestätigen oder ändern (Standard-Zahler der Rechnung vorausgewählt).
 // Ohne (gültigen) Standard-Zahler — z. B. nach dem Austritt des Zahlers — wird nichts
 // still vorausgewählt: der Nutzer muss wählen, wer bezahlt hat (CASA-22).
-const bookDialogBill = ref<PendingBillInfo | null>(null)
+const bookDialogId = ref<string | null>(null)
+const bookDialogBill = computed(() => pendingBills.value.find(bill => bill.id === bookDialogId.value))
 const bookPayerId = ref('')
+const bookParticipantIds = ref<string[]>([])
 const bookMonth = ref('')
 const bookMissingPayer = ref(false)
 
 // Aktueller Monat + die 12 Monate davor (Nachbuchen, PD-F4)
 const bookMonthOptions = computed(() => {
-  const current = monthStart(householdToday())
+  const current = financeStore.summary?.month ?? monthStart(householdToday())
   const fmt = new Intl.DateTimeFormat(locale.value === 'de' ? 'de-CH' : 'en-CH', { month: 'long', year: 'numeric' })
   return Array.from({ length: 13 }, (_, i) => {
     const value = addMonths(current, -i)
-    const label = fmt.format(new Date(`${value}T12:00:00`))
-    return { value, label: i === 0 ? t('finance.bookMonthCurrent', { month: label }) : label }
+    const month = fmt.format(new Date(`${value}T12:00:00`))
+    const label = i === 0 ? t('finance.bookMonthCurrent', { month }) : month
+    const bill = bookDialogBill.value
+    const booked = (i === 0 && !!bill?.is_booked_this_month) || !!bill?.booked_months?.includes(value)
+    return { value, label: booked ? `${label} · ${t('finance.booked')}` : label, booked }
   })
 })
+const selectedParticipants = computed(() => expensesStore.members.filter(m => bookParticipantIds.value.includes(m.id)))
+const canBook = computed(() =>
+  expensesStore.members.some(m => m.id === bookPayerId.value)
+  && selectedParticipants.value.length > 0
+  && bookMonthOptions.value.some(opt => opt.value === bookMonth.value && !opt.booked),
+)
 
 function openBookDialog(bill: PendingBillInfo) {
   const isMember = (id: string | null) => !!id && expensesStore.members.some(m => m.id === id)
   bookMissingPayer.value = !isMember(bill.paid_by_user_id)
   bookPayerId.value = bookMissingPayer.value ? '' : bill.paid_by_user_id!
-  bookMonth.value = monthStart(householdToday())
-  bookDialogBill.value = bill
+  bookParticipantIds.value = expensesStore.members.map(m => m.id)
+  bookDialogId.value = bill.id
+  bookMonth.value = bookMonthOptions.value.find(opt => !opt.booked)?.value ?? ''
 }
 
 async function confirmBookBill() {
   const bill = bookDialogBill.value
-  if (!bill || !bookPayerId.value) return
-  const payerId = bookPayerId.value
-  const current = monthStart(householdToday())
-  const month = bookMonth.value && bookMonth.value !== current ? bookMonth.value : undefined
-  const ok = await run(() => financeStore.bookBill(bill.id, payerId, month), {
+  if (!bill || !canBook.value) return
+  const booking = {
+    paid_by_user_id: bookPayerId.value,
+    month: bookMonth.value,
+    participant_ids: selectedParticipants.value.map(m => m.id),
+  }
+  const ok = await run(() => financeStore.bookBill(bill.id, booking), {
     key: `bill-${bill.id}`,
     success: t('finance.billBooked'),
     // Rückgängig = gebuchte Ausgabe löschen; das Backend leitet „gebucht“ aus der
@@ -201,7 +215,7 @@ async function confirmBookBill() {
     error: t('finance.bookError'),
   })
   if (!ok) return
-  bookDialogBill.value = null
+  bookDialogId.value = null
   // Neue Ausgabe in der Liste anzeigen
   expensesStore.fetchExpenses().catch(() => {})
 }
@@ -415,19 +429,19 @@ onMounted(() => {
             <span class="bill-row__meta">
               {{ formatRappen(bill.amount_rappen) }} · {{ bill.day_of_month }}.
             </span>
-          </div>
-          <div class="bill-row__action">
             <span v-if="bill.is_booked_this_month" class="bill-badge">
               {{ $t('finance.booked') }} <PhCheck :size="12" weight="bold" aria-hidden="true" />
             </span>
+          </div>
+          <div class="bill-row__action">
             <BaseButton
-              v-else
-              variant="primary"
+              :variant="bill.is_booked_this_month ? 'secondary' : 'primary'"
               size="sm"
+              :disabled="expensesStore.members.length === 0"
               :loading="isPending(`bill-${bill.id}`)"
               @click="openBookDialog(bill)"
             >
-              {{ $t('finance.book') }}
+              {{ $t(bill.is_booked_this_month ? 'finance.bookOtherMonth' : 'finance.book') }}
             </BaseButton>
           </div>
         </li>
@@ -615,7 +629,7 @@ onMounted(() => {
     <BaseDialog
       :open="!!bookDialogBill"
       :title="$t('finance.bookBillTitle', { name: bookDialogBill?.name ?? '' })"
-      @close="bookDialogBill = null"
+      @close="bookDialogId = null"
     >
       <div class="form-field">
         <p v-if="bookMissingPayer" class="book-hint" role="note">{{ $t('finance.noDefaultPayerHint') }}</p>
@@ -628,16 +642,21 @@ onMounted(() => {
         </select>
         <label class="form-label" for="book-month">{{ $t('finance.bookMonth') }}</label>
         <select id="book-month" v-model="bookMonth" class="book-select">
-          <option v-for="opt in bookMonthOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+          <option v-if="!bookMonth" value="" disabled>{{ $t(bookMonthOptions.every(opt => opt.booked) ? 'finance.allMonthsBooked' : 'finance.chooseMonth') }}</option>
+          <option v-for="opt in bookMonthOptions" :key="opt.value" :value="opt.value" :disabled="opt.booked">{{ opt.label }}</option>
         </select>
-        <p class="section-sub">
-          {{ $t('finance.bookBillHint', { amount: bookDialogBill ? formatRappen(bookDialogBill.amount_rappen) : '' }) }}
-        </p>
+        <fieldset class="booking-participants">
+          <legend class="form-label">{{ $t('finance.bookBillHint', { amount: bookDialogBill ? formatRappen(bookDialogBill.amount_rappen) : '' }) }}</legend>
+          <label v-for="member in expensesStore.members" :key="member.id" class="booking-participant">
+            <input v-model="bookParticipantIds" type="checkbox" :value="member.id" />
+            {{ member.display_name }}
+          </label>
+        </fieldset>
       </div>
       <template #footer>
-        <BaseButton variant="secondary" @click="bookDialogBill = null">{{ $t('common.cancel') }}</BaseButton>
+        <BaseButton variant="secondary" @click="bookDialogId = null">{{ $t('common.cancel') }}</BaseButton>
         <BaseButton
-          :disabled="!bookPayerId"
+          :disabled="!canBook"
           :loading="!!bookDialogBill && isPending(`bill-${bookDialogBill.id}`)"
           @click="confirmBookBill"
         >
@@ -924,7 +943,22 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
+.booking-participants {
+  border: 0;
+  margin: var(--space-2) 0 0;
+  padding: 0;
+}
+
+.booking-participant {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  overflow-wrap: anywhere;
+}
+
 .bill-badge {
+  align-self: flex-start;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);

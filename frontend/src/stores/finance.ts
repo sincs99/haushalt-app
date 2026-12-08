@@ -5,7 +5,7 @@ import { useAuthStore } from './auth'
 import { createOnlineFinanceRepository } from '../repositories/financeRepository'
 import { translateApiError } from '../utils/apiErrors'
 import { createRequestGuard } from '../utils/householdGuard'
-import type { Budget, RecurringBill, FinanceSummary, RecurringBillCreatePayload, RecurringBillUpdatePayload, BudgetUpsertPayload, Expense } from '../types'
+import type { Budget, RecurringBill, RecurringBillBooking, FinanceSummary, RecurringBillCreatePayload, RecurringBillUpdatePayload, BudgetUpsertPayload, Expense } from '../types'
 
 export const useFinanceStore = defineStore('finance', () => {
   const repo = scopeRepository(createOnlineFinanceRepository())
@@ -174,7 +174,7 @@ export const useFinanceStore = defineStore('finance', () => {
   }
 
   /** `month` (YYYY-MM-01) bucht einen vergessenen Monat nach (max. 12 Monate zurück, PD-F4) */
-  async function bookBill(billId: string, paidByUserId?: string, month?: string): Promise<Expense | undefined> {
+  async function bookBill(billId: string, booking?: RecurringBillBooking): Promise<Expense | undefined> {
     const actionGeneration = currentDataGeneration()
     const authStore = useAuthStore()
     const hid = authStore.currentHouseholdId
@@ -182,9 +182,7 @@ export const useFinanceStore = defineStore('finance', () => {
 
     error.value = null
     try {
-      const expense = month
-        ? await repo.bookBill(hid, billId, paidByUserId, month)
-        : await repo.bookBill(hid, billId, paidByUserId)
+      const expense = await repo.bookBill(hid, billId, booking)
       // Summary nachladen (pending_bills) — scheitert das, ist die Rechnung trotzdem gebucht
       assertDataGeneration(actionGeneration)
       await fetchSummary(hid).catch(() => {})
@@ -193,6 +191,10 @@ export const useFinanceStore = defineStore('finance', () => {
     } catch (e: any) {
       assertDataGeneration(actionGeneration)
       if (isScopeChanged(e)) throw e
+      if (e?.response?.data?.detail?.code === 'BILL_ALREADY_BOOKED') {
+        await fetchSummary(hid).catch(() => {})
+        assertDataGeneration(actionGeneration)
+      }
       error.value = translateApiError(e)
       throw e
     }
@@ -239,11 +241,12 @@ export const useFinanceStore = defineStore('finance', () => {
   }
 
   function handleBillBooked(data: { bill_id: string; expense_id: string; booked_month?: string }) {
-    // Nur markieren, wenn die Buchung den angezeigten Monat betrifft (Nachbuchung, PD-F4)
     if (!summary.value) return
-    if (data.booked_month && data.booked_month !== summary.value.month) return
     const pending = summary.value.pending_bills.find(b => b.id === data.bill_id)
-    if (pending) pending.is_booked_this_month = true
+    if (!pending) return
+    const month = data.booked_month ?? summary.value.month
+    if (month === summary.value.month) pending.is_booked_this_month = true
+    if (pending.booked_months && !pending.booked_months.includes(month)) pending.booked_months.push(month)
   }
 
   return {

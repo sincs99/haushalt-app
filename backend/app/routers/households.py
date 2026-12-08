@@ -12,7 +12,7 @@ from app.core.error_codes import ErrorCode, error_detail
 from app.core.rate_limit import limiter
 from app.database import get_db
 from app.models import Budget, Expense, Household, HouseholdMember, RecurringBill, User
-from app.services.finance_rules import add_months, validate_month
+from app.services.finance_rules import RETRO_BOOKING_MONTHS, add_months, validate_month
 from app.services.household_time import household_today
 from app.services.invite_code import (
     is_invite_code_expired,
@@ -312,6 +312,7 @@ class PendingBillInfo(BaseModel):
     day_of_month: int
     category: str | None
     is_booked_this_month: bool
+    booked_months: list[date]
     paid_by_user_id: uuid.UUID | None = None
 
 
@@ -411,21 +412,23 @@ def get_finance_summary(
         .all()
     )
 
-    # 8. Alle gebuchten bill_ids für diesen Monat in einem Query
-    booked_bill_ids_query = (
-        db.query(Expense.recurring_bill_id)
+    # Aktive Buchungen pro Rechnung im angezeigten Monat und den zwölf Vormonaten.
+    booked_months_by_bill: dict[uuid.UUID, list[date]] = {}
+    for bill_id, booked_month in (
+        db.query(Expense.recurring_bill_id, Expense.booked_month)
         .filter(
             Expense.household_id == household_id,
             Expense.recurring_bill_id.isnot(None),
-            Expense.booked_month == month,
+            Expense.booked_month.between(add_months(month, -RETRO_BOOKING_MONTHS), month),
             Expense.deleted_at.is_(None),
         )
-        .all()
-    )
-    booked_bill_ids = {row[0] for row in booked_bill_ids_query}
+        .order_by(Expense.booked_month.desc())
+    ):
+        booked_months_by_bill.setdefault(bill_id, []).append(booked_month)
 
     pending_bills: list[PendingBillInfo] = []
     for bill in active_bills:
+        booked_months = booked_months_by_bill.get(bill.id, [])
         pending_bills.append(
             PendingBillInfo(
                 id=bill.id,
@@ -433,7 +436,8 @@ def get_finance_summary(
                 amount_rappen=bill.amount_rappen,
                 day_of_month=bill.day_of_month,
                 category=bill.category,
-                is_booked_this_month=bill.id in booked_bill_ids,
+                is_booked_this_month=month in booked_months,
+                booked_months=booked_months,
                 paid_by_user_id=bill.paid_by_user_id,
             )
         )

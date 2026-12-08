@@ -11,11 +11,17 @@ from app.core.deps import verify_household_access
 from app.core.error_codes import ErrorCode, error_detail
 from app.core.patch_schema import PatchModel
 from app.database import get_db
-from app.models import Expense, ExpenseShare, Household, HouseholdMember, RecurringBill
+from app.models import Expense, ExpenseShare, HouseholdMember, RecurringBill
 from app.routers.expenses import ExpenseResponse, expense_response, split_evenly
-from app.services.finance_rules import MAX_AMOUNT_RAPPEN, add_months, first_of_month
+from app.services.finance_rules import (
+    MAX_AMOUNT_RAPPEN,
+    RETRO_BOOKING_MONTHS,
+    add_months,
+    first_of_month,
+)
 from app.services.household_checks import assert_users_in_household
 from app.services.household_time import household_today
+from app.services.locking import lock_household
 from app.socket_manager import emit_to_household_sync
 
 # ---------------------------------------------------------------------------
@@ -23,17 +29,12 @@ from app.socket_manager import emit_to_household_sync
 # ---------------------------------------------------------------------------
 
 
-# Wie viele Monate zurück eine vergessene Rechnung nachgebucht werden darf (PD-F4)
-RETRO_BOOKING_MONTHS = 12
-
-
 class RecurringBillCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     amount_rappen: int = Field(..., gt=0, le=MAX_AMOUNT_RAPPEN)
     day_of_month: int = Field(..., ge=1, le=28)
     category: str | None = Field(None, max_length=50)
-    # Gebucht wird immer gleichmässig auf alle aktuellen Mitglieder; "custom" hatte nie
-    # eine Wirkung und wird abgelehnt (PD-F5)
+    # Die ausgewählten Personen teilen den Betrag gleichmässig (PD-F5).
     split_type: Literal["even"] = "even"
     active: bool = True
     paid_by_user_id: uuid.UUID | None = None
@@ -58,6 +59,8 @@ class BookBillRequest(BaseModel):
     # Monat der Buchung (YYYY-MM-01); ohne Angabe der aktuelle Haushaltsmonat.
     # Vergessene Monate lassen sich bis 12 Monate zurück nachbuchen, nie im Voraus (PD-F4)
     month: date | None = None
+    # Ältere Clients buchen ohne Auswahl auf alle aktuellen Mitglieder.
+    participant_ids: list[uuid.UUID] | None = None
 
 
 class RecurringBillResponse(BaseModel):
@@ -209,7 +212,7 @@ def delete_recurring_bill(
 
 
 # ---------------------------------------------------------------------------
-# POST /{bill_id}/book  — Expense für aktuellen Monat erzeugen (idempotent)
+# POST /{bill_id}/book  — Ausgabe für den gewählten Monat buchen
 # ---------------------------------------------------------------------------
 @router.post("/{bill_id}/book", response_model=ExpenseResponse, status_code=status.HTTP_201_CREATED)
 def book_recurring_bill(
@@ -219,9 +222,10 @@ def book_recurring_bill(
     membership: HouseholdMember = Depends(verify_household_access),
     db: Session = Depends(get_db),
 ):
-    # 1. Bill laden
-    bill = db.get(RecurringBill, bill_id)
-    if bill is None or bill.household_id != household_id:
+    # Mitgliederauswahl und Rechnung bis zur Buchung konsistent halten.
+    household = lock_household(db, household_id)
+    bill = db.query(RecurringBill).filter_by(id=bill_id, household_id=household_id).with_for_update().first()
+    if bill is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=error_detail(ErrorCode.RECURRING_BILL_NOT_FOUND, "Recurring bill not found in this household"),
@@ -242,10 +246,11 @@ def book_recurring_bill(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=error_detail(ErrorCode.BILL_PAYER_REQUIRED, "A payer is required to book this bill"),
         )
-    assert_users_in_household(db, household_id, [payer_id])
+    participant_ids = body.participant_ids if body else None
+    assert_users_in_household(db, household_id, [membership.user_id, payer_id, *(participant_ids or [])])
 
     # 3b. Monat der Buchung: aktueller Haushaltsmonat oder (PD-F4) einer der letzten 12
-    today = household_today(db, household_id)
+    today = household_today(db, household)
     current_month = first_of_month(today)
     booked_month = body.month if body and body.month else current_month
     if booked_month.day != 1:
@@ -280,18 +285,14 @@ def book_recurring_bill(
     # 5. Expense erstellen
     expense_date = date(booked_month.year, booked_month.month, min(bill.day_of_month, 28))
 
-    # Alle Household-Mitglieder für even-split
-    members = (
-        db.query(HouseholdMember.user_id)
-        .filter(HouseholdMember.household_id == household_id)
-        .all()
-    )
-    user_ids = [m.user_id for m in members]
-
-    share_map = split_evenly(bill.amount_rappen, user_ids)
-
-    # Household laden für Currency
-    household = db.get(Household, household_id)
+    if participant_ids is None:
+        participant_ids = [
+            row.user_id for row in db.query(HouseholdMember.user_id)
+            .filter(HouseholdMember.household_id == household_id)
+        ]
+    if not participant_ids:
+        raise HTTPException(422, detail=error_detail(ErrorCode.NO_PARTICIPANTS, "Select at least one participant"))
+    share_map = split_evenly(bill.amount_rappen, participant_ids)
 
     expense = Expense(
         household_id=household_id,
@@ -299,10 +300,6 @@ def book_recurring_bill(
         amount_rappen=bill.amount_rappen,
         currency=household.currency,
         category=bill.category,
-        # Gebucht wird immer gleichmässig auf alle Mitglieder (siehe share_map oben);
-        # die Ausgabe muss das auch sagen, sonst lässt sich ihr Betrag später nicht
-        # ändern (custom verlangt Anteile im PATCH). RecurringBill.split_type hat
-        # keine Wirkung — Produktentscheidung E-5/PD-F5 (custom wird abgelehnt).
         split_type="even",
         recurring_bill_id=bill.id,
         booked_month=booked_month,

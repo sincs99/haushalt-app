@@ -14,6 +14,48 @@ test.afterEach(async () => {
 // de-CH formatiert mit geschütztem Leerzeichen („CHF 25.00“) → \s
 const chf = (amount: string) => new RegExp(`CHF\\s${amount.replace('.', '\\.')}`)
 
+test('Nach dem laufenden Monat lässt sich ein früherer Monat mit eigener Aufteilung buchen', async () => {
+  const { pageA: page, userA, userB } = household!
+  await page.goto('/expenses')
+  await page.getByRole('button', { name: 'Rechnung hinzufügen' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByLabel('Bezeichnung').fill('Internet')
+  await dialog.getByLabel('Betrag (CHF)').fill('12.00')
+  await dialog.getByLabel('Standard-Zahler').selectOption({ label: userA.displayName })
+  await dialog.getByRole('button', { name: 'Speichern' }).click()
+
+  const bill = page.getByRole('listitem').filter({ hasText: 'Internet' })
+    .filter({ has: page.getByRole('button', { name: /^(Buchen|Anderen Monat buchen)$/ }) })
+  await bill.getByRole('button', { name: 'Buchen' }).click()
+  const months = dialog.getByLabel('Monat', { exact: true })
+  const month = await months.inputValue()
+  await expect(dialog.getByRole('checkbox', { name: userA.displayName })).toBeChecked()
+  await expect(dialog.getByRole('checkbox', { name: userB.displayName })).toBeChecked()
+  await dialog.getByRole('button', { name: 'Buchen', exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  await bill.getByRole('button', { name: 'Anderen Monat buchen' }).click()
+  await expect(months.locator(`option[value="${month}"]`)).toBeDisabled()
+  const previous = await months.locator('option').nth(1).getAttribute('value')
+  expect(previous).toBeTruthy()
+  await expect(months).toHaveValue(previous!)
+  await dialog.getByRole('checkbox', { name: userA.displayName }).uncheck()
+  await dialog.getByRole('checkbox', { name: userB.displayName }).uncheck()
+  const confirm = dialog.getByRole('button', { name: 'Buchen', exact: true })
+  await expect(confirm).toBeDisabled()
+  await dialog.getByRole('checkbox', { name: userB.displayName }).check()
+  await confirm.click()
+  await expect(dialog).toBeHidden()
+
+  await page.reload()
+  // A hat zweimal bezahlt. B schuldet 6 CHF aus dem laufenden und 12 CHF aus dem früheren Monat.
+  await expect(page.getByText(/^-\s*CHF\s18\.00$/)).toBeVisible()
+  await bill.getByRole('button', { name: 'Anderen Monat buchen' }).click()
+  for (const bookedMonth of [month, previous]) {
+    await expect(months.locator(`option[value="${bookedMonth}"]`)).toBeDisabled()
+  }
+})
+
 test('Ausgabe gleichmässig teilen und mit einer Ausgleichszahlung auf null bringen', async () => {
   const { pageA, pageB, userA, userB } = household!
   const description = `Grosseinkauf ${Date.now().toString(36)}`

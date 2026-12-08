@@ -31,8 +31,13 @@ RETRYABLE_PGCODES = {
 }
 
 
+def postgres_sqlstate(exc: OperationalError) -> str | None:
+    # psycopg 3 is SQLAlchemy 2.1's default; explicit psycopg2 URLs still work.
+    return getattr(exc.orig, "sqlstate", None) or getattr(exc.orig, "pgcode", None)
+
+
 def is_retryable_db_error(exc: OperationalError) -> bool:
-    return getattr(exc.orig, "pgcode", None) in RETRYABLE_PGCODES
+    return postgres_sqlstate(exc) in RETRYABLE_PGCODES
 
 
 def _conflict_response() -> JSONResponse:
@@ -67,7 +72,7 @@ async def _operational_error_handler(request: Request, exc: OperationalError) ->
     if is_retryable_db_error(exc):
         logger.warning(
             "Retryable DB error (%s) on %s %s",
-            getattr(exc.orig, "pgcode", None),
+            postgres_sqlstate(exc),
             request.method,
             request.url.path,
         )

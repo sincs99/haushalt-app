@@ -63,6 +63,9 @@ def _web_login(client, email="alice@example.com", password="password123"):
 
 def _set_cookie(client, value: str) -> None:
     """Simuliert den Cookie-Jar des Browsers (z. B. alten Wert aus zweitem Tab)."""
+    # Replace the server cookie rather than appending a second one for a
+    # different domain. Clients may legitimately order those differently.
+    client.cookies.delete(REFRESH_COOKIE_NAME)
     client.cookies.set(REFRESH_COOKIE_NAME, value, path=REFRESH_COOKIE_PATH)
 
 

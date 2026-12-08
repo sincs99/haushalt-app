@@ -7,6 +7,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 
+from app.core.db_errors import postgres_sqlstate
 from app.core.error_codes import ErrorCode
 from app.database import SessionLocal
 from app.models import Budget, Household
@@ -50,7 +51,7 @@ def test_lock_household_blocks_second_writer(household):
         b.execute(text("SET LOCAL lock_timeout = '200ms'"))
         with pytest.raises(OperationalError) as exc_info:
             lock_household(b, household.id)
-        assert exc_info.value.orig.pgcode == "55P03"  # lock_not_available
+        assert postgres_sqlstate(exc_info.value) == "55P03"  # lock_not_available
         b.rollback()
 
         a.commit()  # gibt die Sperre frei

@@ -75,6 +75,8 @@ def test_control_message_from_other_host_runs_locally():
 
 
 def test_sentry_init_only_with_dsn(monkeypatch):
+    import sentry_sdk
+
     from app import main
 
     monkeypatch.setattr(settings, "sentry_dsn", "")
@@ -82,5 +84,15 @@ def test_sentry_init_only_with_dsn(monkeypatch):
     monkeypatch.setattr(settings, "sentry_dsn", "https://key@example.ingest.sentry.io/1")
     with patch("sentry_sdk.init") as init:
         assert main.init_sentry() is True
-    assert init.call_args.kwargs["send_default_pii"] is False
-    assert init.call_args.kwargs["environment"] == settings.environment
+    # Validate the real SDK's options while keeping transport and integrations
+    # disabled in the test process.
+    client = sentry_sdk.Client(**{**init.call_args.kwargs, "dsn": None, "default_integrations": False})
+    try:
+        collection = client.options["data_collection"]
+        assert collection["user_info"] is False
+        assert collection["cookies"]["mode"] == "off"
+        assert collection["http_bodies"] == []
+        assert collection["gen_ai"] == {"inputs": False, "outputs": False}
+        assert client.options["environment"] == settings.environment
+    finally:
+        client.close()

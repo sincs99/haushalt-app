@@ -398,7 +398,7 @@ def claim_todo(
         )
 
     insert = postgresql.insert if db.get_bind().dialect.name == "postgresql" else sqlite.insert
-    result = db.execute(
+    claimed_user_id = db.scalar(
         insert(TodoAssignee)
         .values(
             todo_id=todo_id,
@@ -407,8 +407,9 @@ def claim_todo(
             created_at=datetime.now(timezone.utc),
         )
         .on_conflict_do_nothing(index_elements=["todo_id", "user_id"])
+        .returning(TodoAssignee.user_id)
     )
-    if result.rowcount == 1:
+    if claimed_user_id is not None:
         # Core-Statements umgehen den ORM-Hook → version selbst erhöhen
         db.execute(
             update(Todo)
@@ -418,7 +419,7 @@ def claim_todo(
     db.commit()
     _reload(db, item)
 
-    if result.rowcount == 1:
+    if claimed_user_id is not None:
         emit_to_household_sync(household_id, "todo_updated", _todo_response(item))
     return item
 

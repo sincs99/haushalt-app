@@ -20,7 +20,7 @@ const { repo, householdRepo, auth } = vi.hoisted(() => ({
     fetchCareLog: vi.fn(),
   },
   householdRepo: { fetchMembers: vi.fn() },
-  auth: { currentHouseholdId: 'h1' as string | null, user: { id: 'u1' } },
+  auth: { currentHouseholdId: 'h1' as string | null, currentHousehold: { timezone: 'Europe/Zurich' }, user: { id: 'u1' } },
 }))
 
 vi.mock('../auth', () => ({ useAuthStore: () => auth }))
@@ -160,11 +160,12 @@ describe('plants store', () => {
 
   beforeEach(() => {
     vi.useFakeTimers()
-    vi.setSystemTime(new Date(2024, 2, 10, 12, 0, 0)) // lokal 2024-03-10
+    vi.setSystemTime(new Date('2024-03-10T12:00:00Z'))
     setActivePinia(createPinia())
     Object.values(repo).forEach(fn => fn.mockReset())
     householdRepo.fetchMembers.mockReset()
     auth.currentHouseholdId = 'h1'
+    auth.currentHousehold.timezone = 'Europe/Zurich'
   })
 
   afterEach(() => {
@@ -267,7 +268,9 @@ describe('plants store', () => {
     expect(s.careStatus.map(x => x.plant_id)).toEqual(['p1', 'p2'])
   })
 
-  it('completeCareTask updates optimistically using the local date, then takes the server truth', async () => {
+  it('completeCareTask updates optimistically using the household date, then takes the server truth', async () => {
+    vi.setSystemTime(new Date('2024-03-11T04:30:00Z'))
+    auth.currentHousehold.timezone = 'America/Los_Angeles'
     const d = deferred<{ task: PlantCareTask; log: PlantCareLog }>()
     repo.completeCareTask.mockReturnValue(d.promise)
     const s = usePlantsStore()
@@ -285,6 +288,56 @@ describe('plants store', () => {
     await p
     expect(repo.completeCareTask).toHaveBeenCalledWith('h1', 'p1', 't1', 'viel')
     expect(s.careStatus[0].tasks[0].next_due_at).toBe('2024-03-17')
+  })
+
+  it.each(['response', 'socket'])('keeps a confirmed completion from %s when earlier reads arrive late', async source => {
+    const store = usePlantsStore()
+    const staleStatus = deferred<PlantCareStatus[]>()
+    const staleTasks = deferred<PlantCareTask[]>()
+    const staleLog = deferred<PlantCareLog[]>()
+    const completed = task({ next_due_at: '2024-03-17', last_done_at: TODAY })
+    const freshStatus = status()
+    Object.assign(freshStatus.tasks[0], { next_due_at: completed.next_due_at, last_done_at: TODAY, overdue: false })
+    freshStatus.overdue = false
+    repo.fetchCareStatus.mockReturnValueOnce(staleStatus.promise).mockResolvedValue([freshStatus, status({ plant_id: 'p2' })])
+    repo.fetchCareTasks.mockReturnValueOnce(staleTasks.promise).mockResolvedValue([completed, task({ id: 't2' })])
+    repo.fetchCareLog.mockReturnValueOnce(staleLog.promise).mockResolvedValue([log(), log({ id: 'older' })])
+    const loading = Promise.all([store.fetchCareStatus(), store.fetchCareTasks('p1'), store.fetchCareLog('p1')])
+
+    if (source === 'response') {
+      repo.completeCareTask.mockResolvedValue({ task: completed, log: log(), changed: true })
+      await store.completeCareTask('p1', 't1')
+    } else {
+      store.handleCareTaskUpdated(completed)
+      store.handleCareLogged(log())
+    }
+    staleStatus.resolve([status(), status({ plant_id: 'p2' })])
+    staleTasks.resolve([task(), task({ id: 't2' })])
+    staleLog.resolve([log({ id: 'older' })])
+    await loading
+
+    expect(store.careStatus.map(p => p.plant_id)).toEqual(['p1', 'p2'])
+    expect(store.careStatus[0].overdue).toBe(false)
+    expect(store.careTasks.map(t => t.next_due_at)).toEqual(['2024-03-17', '2024-03-08'])
+    expect(store.careLog.map(l => l.id)).toEqual(['l1', 'older'])
+  })
+
+  it('shows confirmed bulk watering for the matching tasks even if the following status refresh fails', async () => {
+    const store = usePlantsStore()
+    const water = task()
+    const unwatered = task({ id: 't2', care_type: 'fertilize' })
+    const plantStatus = status()
+    plantStatus.tasks.push({ ...plantStatus.tasks[0], task_id: 't2', care_type: 'fertilize' })
+    store.careStatus = [plantStatus]
+    repo.fetchCareTasks.mockResolvedValueOnce([water, unwatered])
+    await store.fetchCareTasks('p1')
+    repo.waterAll.mockResolvedValueOnce([log()])
+    repo.fetchCareStatus.mockRejectedValueOnce(new Error('offline'))
+    await store.waterAll()
+    expect(store.careStatusError).toBe(true)
+    expect(store.careStatus[0].tasks.find(t => t.task_id === 't1')).toMatchObject({ overdue: false, last_done_at: TODAY })
+    expect(store.careStatus[0].overdue).toBe(true)
+    expect(store.careTasks[0].next_due_at).toBe('2024-03-17')
   })
 
   it('completeCareTask: heute schon erledigt → Server-Stand übernehmen, kein Log (CASA-29)', async () => {

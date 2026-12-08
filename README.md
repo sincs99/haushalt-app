@@ -119,12 +119,12 @@ npm run test:coverage
 
 # Abhängigkeiten auf bekannte Schwachstellen prüfen
 pip install pip-audit && pip-audit -r backend/requirements.txt
-cd frontend && npm audit --omit=dev --audit-level=high
+cd frontend && npm audit --audit-level=moderate
 ```
 
 ### End-to-End-Tests (Playwright)
 
-`frontend/e2e/` enthält drei Journeys gegen den echt laufenden Stack (PostgreSQL + Backend + Frontend): Registrieren/Anmelden mit Neuladen, Live-Abgleich der Einkaufsliste zwischen zwei Browser-Kontexten (Socket.IO) und Ausgabe mit Ausgleichszahlung. Die CI führt sie im Job `e2e` aus; bei einem Fehler liegt der Playwright-Bericht als Artefakt `playwright-report` bereit.
+Die Playwright-Tests in `frontend/e2e/` prüfen Anmeldung, gemeinsamen Einkauf, Ausgaben und Ausgleichszahlungen sowie Kalender und Nachbuchungen gegen PostgreSQL und die laufende App. Bei einem Fehler im CI-Job `e2e` steht der Bericht als Artefakt `playwright-report` bereit.
 
 ```bash
 # Eigene, wegwerfbare Datenbank anlegen (wird migriert; nie die Entwicklungs- oder Produktiv-DB verwenden)

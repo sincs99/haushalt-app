@@ -175,6 +175,7 @@ Household ├── ShoppingList ──< ShoppingItem
 - Tarife: Mit `BILLING_ENABLED=false` (Standard) hat jeder Haushalt alle Funktionen mit den globalen Limits. Mit `true` gibt es `free` und `premium` mit eigenen Limits für Mitglieder, Speicher und KI (`services/entitlements.py`); Premium kommt über Stripe oder manuell durch den Plattform-Admin. Details: [`monetization.md`](monetization.md).
 
 ### Aufgaben
+- Eine Aufgabe bleibt bis zum Ende ihres Fälligkeitstags in der Haushaltszeitzone fristgerecht. Aufgabenliste, Dashboard, App-Badge und Widget verwenden denselben Kalendertag.
 - Eine Aufgabe hat beliebig viele Zuständige (`todo_assignees`, API maximal 10); keine Zuständigen heisst offen für alle.
 - Eine Person hakt für alle ab: `done_by_user_id` hält fest, wer (Anzeige „erledigt von …“); Wiedereröffnen leert es.
 - „Ich übernehme“ (`POST …/claim`) trägt den Aufrufer zusätzlich ein, auch wenn andere schon zuständig sind. Es ist idempotent (PK `(todo_id, user_id)` mit `ON CONFLICT DO NOTHING`, ohne Änderung kein Event); eine erledigte Aufgabe → 422 `TODO_IS_DONE`.
@@ -182,7 +183,7 @@ Household ├── ShoppingList ──< ShoppingItem
 - Erinnerungen: höchstens 5 pro Aufgabe, nicht an erledigte Aufgaben (`TODO_IS_DONE`), keine Vergangenheit (`REMINDER_IN_PAST`). `remind_at` ohne Offset gilt als Wanduhrzeit des Haushalts. Push geht an alle zuständigen aktuellen Mitglieder, sonst an alle.
 
 ### Putzplan
-- Die Rotation ist kalenderbasiert, nicht erledigungsbasiert. Zuweisungen entstehen lazy (beim Abfragen von `…/chores/assignments`, im Push-Scheduler und beim Tag-Scan), ohne Cron. Das Abfragefenster beträgt höchstens 92 Tage. Wiederholungen: `weekly`, `biweekly`, `monthly`.
+- Die Rotation folgt dem Kalender. Dashboard, App-Badge und Widget erzeugen fehlende fällige Zuweisungen beim ersten Abruf. Das funktioniert auch bei deaktiviertem Push. Weitere Zuweisungen entstehen beim Öffnen des Putzplans, im Push-Scheduler und beim Tag-Scan. Der Putzplan unterstützt wöchentliche, zweiwöchentliche und monatliche Wiederholungen und ein Abfragefenster von höchstens 92 Tagen.
 - Nur eine echte Änderung von Wiederholung, Wochentag oder Monatstag setzt den Zeitplan neu (Umbenennen tut es nicht, die Rotation springt nicht). Dann werden offene Zuweisungen ab morgen gelöscht und ab `anchor_date` neu geplant (nie überfällig). Pausieren löscht offene Zuweisungen ab heute (Rotationsplätze kommen zurück); Reaktivieren setzt einen neuen `anchor_date` ab heute, ohne Nachholen. Das Event `chore_assignments_deleted` trägt die gelöschten IDs.
 - Abhaken und Rückgängig sind idempotent.
 
@@ -195,7 +196,8 @@ Household ├── ShoppingList ──< ShoppingItem
 - Grenzen (`services/finance_rules.py`): Betrag höchstens 10^9 Rappen, Datum innerhalb von ±10 Jahren, doppelte Teilnehmer werden abgelehnt.
 - Salden: Greedy-Ausgleichsvorschläge; ehemalige Mitglieder behalten ihren Saldo (`is_member`, `display_name`).
 - Ausgleichszahlungen: Anlegen mit Client-ID ist idempotent. `POST …/settlements/check` und die Antwort-`warnings` melden `DUPLICATE_RECENT` und `EXCEEDS_OPEN_DEBT`, ohne zu blockieren.
-- Wiederkehrende Rechnungen: eine nicht gelöschte Buchung pro Rechnung und Monat (Unique `(recurring_bill_id, booked_month)`); Nachbuchen bis 12 Monate zurück, nie im Voraus; nur `split_type` `even`.
+- Wiederkehrende Rechnungen lassen sich für den laufenden Haushaltsmonat und die zwölf Monate davor buchen. Der Dialog kennzeichnet bereits gebuchte Monate und schlägt den jüngsten freien Monat vor. Eine aktive Buchung belegt ihren Monat, bis sie gelöscht wird.
+- Für jede Buchung lassen sich Zahler und Teilnehmende aus den aktuellen Haushaltsmitgliedern wählen. Alle Mitglieder sind vorausgewählt. Der Betrag wird zu gleichen Teilen auf die ausgewählten Personen verteilt. Ältere API-Clients ohne `participant_ids` buchen wie bisher für alle aktuellen Mitglieder.
 
 ### Kalender und Abstimmungen
 - Termine gehören zu einem Kalender (Name, Farbe, Position). Ein Kalender lässt sich nur löschen, wenn er leer und nicht der letzte ist (`CALENDAR_NOT_EMPTY`, `LAST_CALENDAR`).
